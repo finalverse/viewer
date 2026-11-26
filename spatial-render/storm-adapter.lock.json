@@ -3,16 +3,16 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXII local candidate)",
-  "frozen_source_commit": "1cade72fca4c07ade0faae63c7d3bd1fa5d05b0b",
+  "frozen_source_commit": "8e07f4dfbac71daaf8b17c70f18b4594da6ad744",
   "source_status": "local \u03a9-XXII candidate on feat/omega-xxii-storm-20261126; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "7bfd8fe72d00131bdb59b32660f16d4081ed6397ce068f456a0f86e0eafc9282"
+      "sha256": "948a91c535508a894115dbfbb7fe5aa14bf5fce916b1e438d36206352a3efaa8"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "9847845b989b549f6eefe85cea2b4dd54f499962c3d7d4a7822aadb35a967845"
+      "sha256": "c1dab508a88db01a03e53520b221022afb797d423cc30a6c9bbce4c58a3bf920"
     },
     {
       "path": "include/storm/fwd_scene.h",
@@ -60,11 +60,11 @@
     },
     {
       "path": "include/storm/genesis/procedural.h",
-      "sha256": "10c45164f9213567bea4011446a41defcbd686fda291c7fa013b0bde95d28f1b"
+      "sha256": "98b184837f4400b537137553606f9d0cf42eaf69eb7d7f325bb71cf4d7063f73"
     },
     {
       "path": "src/genesis/procedural.cpp",
-      "sha256": "a0de4f47eafc2b54364d25eaf957662809874819ba0e53df1078c5e5170efc2e"
+      "sha256": "092e0bca5c7fceaf5bea192a2b7b6066b42f9bb889311e34255dba0ed059414c"
     },
     {
       "path": "include/storm/genesis/runtime.h",
@@ -72,11 +72,11 @@
     },
     {
       "path": "src/genesis/runtime.cpp",
-      "sha256": "ad73652075dbb5b89727d764c3717b607fb736b4b4fe62dd304bc3cf520cd801"
+      "sha256": "8a8aaeaad5a6f2aa41729fb533b8345bfa93fe27472e88a1c7b81439e7da4c27"
     },
     {
       "path": "src/genesis/procedural_v2.h",
-      "sha256": "02a5106febee1056500edf59a2221345f6cdf4140971f1edbe055862a35a73ff"
+      "sha256": "4025c064499f0f462d01a4232c0190b949318c28800756e5f154698a0b96c787"
     },
     {
       "path": "include/storm/render/lod.h",
