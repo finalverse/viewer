@@ -2,17 +2,17 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXI local candidate)",
-  "frozen_source_commit": "52dcb745ea652f2a691b3698f1c6a4df2a68f5db",
-  "source_status": "local \u03a9-XXI candidate on feat/omega-xxi-storm-20261126; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXII local candidate)",
+  "frozen_source_commit": "d48ee15d46fa4d9460b73b3ed83ab85ba0478f88",
+  "source_status": "local \u03a9-XXII candidate on feat/omega-xxii-storm-20261126; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "3b0273f0c794d960f58407019611b7687964ac39f36f7e4b27246742a80fdc60"
+      "sha256": "7bfd8fe72d00131bdb59b32660f16d4081ed6397ce068f456a0f86e0eafc9282"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "365ce2804824f502858e9c738adaecd2b019b116ae59abc6164de822869b45f9"
+      "sha256": "1578cd742935334762e9ff01e6f250c1cff2e62ac31644dd6ff6c5935b62ea73"
     },
     {
       "path": "include/storm/fwd_scene.h",
@@ -32,7 +32,7 @@
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "ce9a0817e89648e535e283e99789c8e06333772ecbd76d739bb9b587a4ee50a1"
+      "sha256": "9b2569ccc663000a97fa367fa2f41f021cd7cc7cac25b02b53510345b903ad10"
     },
     {
       "path": "world-definition/fwd.lock.json",
@@ -52,7 +52,7 @@
     },
     {
       "path": "media/storm/StormCinematic.compositor",
-      "sha256": "623340d5d6144d3263a7bef9054ce594e18ae5f7615aaf5492a51acc5a4f9520"
+      "sha256": "17b48a09f9755c89ee37e793131379da79ef6d52900106a5e1cb654057d6ac61"
     },
     {
       "path": "media/storm/StormCinematic.material",
@@ -77,28 +77,36 @@
     {
       "path": "src/genesis/procedural_v2.h",
       "sha256": "02a5106febee1056500edf59a2221345f6cdf4140971f1edbe055862a35a73ff"
+    },
+    {
+      "path": "include/storm/render/lod.h",
+      "sha256": "dcb3b46a75cce66e35ff18b0893fb6e13e3dfc535eaf87732454b8a265178061"
+    },
+    {
+      "path": "src/render/lod.cpp",
+      "sha256": "a22e25c7944da41334f1b0cd8f2539bc840601acdcd4864489701eb270b2cfb6"
     }
   ],
   "ogre_archives": [
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreMainStatic.a",
-      "sha256": "6dc05f6ddd049950e3c4f469292c47437f61163d5e8802d64306c5978ec78661"
+      "sha256": "e50c2885d06e712ac7ba0abd2abdc79182f4f4fe8e831223801125308933083f"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreHlmsPbsStatic.a",
-      "sha256": "d4a13007180996d40bd75d1d4ce0e2acf37416e2c3248ea831771519d3dc39ec"
+      "sha256": "dd4449b13eae06489f75b3576216d849c4646d725fac8da2ea03f84fd54d8230"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreHlmsUnlitStatic.a",
-      "sha256": "27db26c0290831a1c8f4eab64aab22f70d818c7f9e8e44bc6144b3fba622e3e7"
+      "sha256": "1381733cdbcc81b12e76c1135213596f1ea04fba62339005168156444c05623b"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libRenderSystem_MetalStatic.a",
-      "sha256": "26428b604c2b2b5541635ed76e7ebe395eddad8e5495fdd5265b8c22d9bd5115"
+      "sha256": "92aa141b505521ded195f1ddc4c6de57c6444fd9eb4ba7a33e1a26479872e92d"
     },
     {
       "path": "third_party/ogre-next/include/OgreBuildSettings.h",
-      "sha256": "1df5439ce21b9897c217c4c6ab84ddd56721ee8e6482b50edd9728551957e647"
+      "sha256": "7d2641b62361e00bc741118984bdc4b7beaef6b21aa772b1a8c378eb7ad5df90"
     },
     {
       "path": "third_party/ogre-next/include/OgreGL3PlusBuildSettings.h",
