@@ -3,7 +3,7 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXII local candidate)",
-  "frozen_source_commit": "d48ee15d46fa4d9460b73b3ed83ab85ba0478f88",
+  "frozen_source_commit": "1cade72fca4c07ade0faae63c7d3bd1fa5d05b0b",
   "source_status": "local \u03a9-XXII candidate on feat/omega-xxii-storm-20261126; not an accepted Storm release",
   "files": [
     {
@@ -12,7 +12,7 @@
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "1578cd742935334762e9ff01e6f250c1cff2e62ac31644dd6ff6c5935b62ea73"
+      "sha256": "9847845b989b549f6eefe85cea2b4dd54f499962c3d7d4a7822aadb35a967845"
     },
     {
       "path": "include/storm/fwd_scene.h",
@@ -44,7 +44,7 @@
     },
     {
       "path": "media/storm/Metal/StormCompose_ps.metal",
-      "sha256": "2018f22eba15294a5ad46279c60ca5188a5fde7af3627a3c7c6a37c72d3f0d7f"
+      "sha256": "382e16ffd15b5afd2ba607989a8f772acaca05dbc380347bdc9cad039180aae9"
     },
     {
       "path": "media/storm/Metal/StormFinal_ps.metal",
@@ -52,11 +52,11 @@
     },
     {
       "path": "media/storm/StormCinematic.compositor",
-      "sha256": "17b48a09f9755c89ee37e793131379da79ef6d52900106a5e1cb654057d6ac61"
+      "sha256": "f75f3f04b5ff2dc94c873a719a71b174ce46baf232b49fbe95112e562aa4b170"
     },
     {
       "path": "media/storm/StormCinematic.material",
-      "sha256": "75a3e0a02a3399b76352b76a5bfa2fe6c5c0591c8eb1b53d74857f42a58e193f"
+      "sha256": "02aef723351de4376a7641937a32975e06bca127e2107da3ea5d4b6b961578a1"
     },
     {
       "path": "include/storm/genesis/procedural.h",
