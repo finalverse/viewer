@@ -60,7 +60,7 @@ struct alignas(64) SlotMeta
     uint64_t produced_ns;      // pixels complete in host memory, just before publish
     uint64_t control_sequence, source_revision, triangles, context_switches, refusals;
     uint32_t width, height, stride, objects;
-    uint32_t flags, reserved;
+    uint32_t flags, reserved;  // Ω-XXII: reserved carries the quality profile (1 cinematic, 2 high, 3 balanced, 4 performance)
     float capture_ms, switch_ms, cpu_submit_ms, gpu_wait_ms;
     double unit_to_metre, camera_distance_m;
     char context[40], definition_sha256[72], frame_id[64], units[16], transition[16], synchronization[16], backend[24];

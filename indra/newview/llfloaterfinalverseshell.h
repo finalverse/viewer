@@ -19,6 +19,7 @@ public:
     bool handleMouseDown(S32 x, S32 y, MASK mask) override;
     bool handleMouseUp(S32 x, S32 y, MASK mask) override;
     bool handleHover(S32 x, S32 y, MASK mask) override;
+    void pickAt(S32 x, S32 y);  // Ω-XXII: mapped-building picking
     bool handleDoubleClick(S32 x, S32 y, MASK mask) override;
     bool handleScrollWheel(S32 x, S32 y, S32 clicks) override;
     bool handleKeyHere(KEY key, MASK mask) override;

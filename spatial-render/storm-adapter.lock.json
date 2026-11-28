@@ -2,41 +2,41 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXI local candidate)",
-  "frozen_source_commit": "52dcb745ea652f2a691b3698f1c6a4df2a68f5db",
-  "source_status": "local \u03a9-XXI candidate on feat/omega-xxi-storm-20261126; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXIII local candidate)",
+  "frozen_source_commit": "d6b6ce25720349d22bbd48719baa88a0dad69d66",
+  "source_status": "local \u03a9-XXIII candidate on feat/omega-xxiii-storm-20261129; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "3b0273f0c794d960f58407019611b7687964ac39f36f7e4b27246742a80fdc60"
+      "sha256": "a827a98cc8f5ba20e9d2ca83a9c13562a8ca297179bddd94e000e9e7f159332f"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "365ce2804824f502858e9c738adaecd2b019b116ae59abc6164de822869b45f9"
+      "sha256": "f4aca15bbf9506a2401273c78ba312e6d707e3ab69aa3918efaf2bcb15cc0346"
     },
     {
       "path": "include/storm/fwd_scene.h",
-      "sha256": "e579825e6b012f44e5c5877ce9e66668df5bd1a76eb3247bc1caef453fb8246e"
+      "sha256": "54cc5424d496c960f7c306484a7832b27541cc8d00f51861079821ea921a5255"
     },
     {
       "path": "world-definition/scene.cpp",
-      "sha256": "5c44dc20a4d85024699c286e44bbe28ea815955528db04b3956b91b78d2691da"
+      "sha256": "a7922299f6b3bd1f13c6abaf4db9059fb5df56bdedf121e813e5bf9e9c4c6a68"
     },
     {
       "path": "include/storm/scene_context.h",
-      "sha256": "2d1522eb42024041e50501e509aa57fe2b1bc4a202097dd1cf3f08157423b6c0"
+      "sha256": "38a358ee758ef69e11a2dd06e4b6518152a502791184459f4d783d09ee8b1506"
     },
     {
       "path": "src/render/scene_context.cpp",
-      "sha256": "a79708a7f58bb54898d10f96c1ac7c27a09e54238c049816bccf297db17fe911"
+      "sha256": "dff643e905de696fa6839c66453df51f4cd3ff5f0f8c221613c83d058add28ea"
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "ce9a0817e89648e535e283e99789c8e06333772ecbd76d739bb9b587a4ee50a1"
+      "sha256": "182a2209d0bac3a04966e3e0c14ec6f89ab1ff0f0d44c41b2c50845a10b1ec5e"
     },
     {
       "path": "world-definition/fwd.lock.json",
-      "sha256": "6b978dbf2237fd65172d25aaea8478a499ff98e8d4bdeea5f89e5dc1f153cf65"
+      "sha256": "d570aa4b90af9f77a22fa1060a3a306867b091d38dd83bbe9c715ac0fcd77b55"
     },
     {
       "path": "media/storm/Metal/StormBloom_ps.metal",
@@ -44,7 +44,7 @@
     },
     {
       "path": "media/storm/Metal/StormCompose_ps.metal",
-      "sha256": "2018f22eba15294a5ad46279c60ca5188a5fde7af3627a3c7c6a37c72d3f0d7f"
+      "sha256": "382e16ffd15b5afd2ba607989a8f772acaca05dbc380347bdc9cad039180aae9"
     },
     {
       "path": "media/storm/Metal/StormFinal_ps.metal",
@@ -52,19 +52,19 @@
     },
     {
       "path": "media/storm/StormCinematic.compositor",
-      "sha256": "623340d5d6144d3263a7bef9054ce594e18ae5f7615aaf5492a51acc5a4f9520"
+      "sha256": "f75f3f04b5ff2dc94c873a719a71b174ce46baf232b49fbe95112e562aa4b170"
     },
     {
       "path": "media/storm/StormCinematic.material",
-      "sha256": "75a3e0a02a3399b76352b76a5bfa2fe6c5c0591c8eb1b53d74857f42a58e193f"
+      "sha256": "02aef723351de4376a7641937a32975e06bca127e2107da3ea5d4b6b961578a1"
     },
     {
       "path": "include/storm/genesis/procedural.h",
-      "sha256": "10c45164f9213567bea4011446a41defcbd686fda291c7fa013b0bde95d28f1b"
+      "sha256": "98b184837f4400b537137553606f9d0cf42eaf69eb7d7f325bb71cf4d7063f73"
     },
     {
       "path": "src/genesis/procedural.cpp",
-      "sha256": "a0de4f47eafc2b54364d25eaf957662809874819ba0e53df1078c5e5170efc2e"
+      "sha256": "092e0bca5c7fceaf5bea192a2b7b6066b42f9bb889311e34255dba0ed059414c"
     },
     {
       "path": "include/storm/genesis/runtime.h",
@@ -72,33 +72,49 @@
     },
     {
       "path": "src/genesis/runtime.cpp",
-      "sha256": "ad73652075dbb5b89727d764c3717b607fb736b4b4fe62dd304bc3cf520cd801"
+      "sha256": "8a8aaeaad5a6f2aa41729fb533b8345bfa93fe27472e88a1c7b81439e7da4c27"
     },
     {
       "path": "src/genesis/procedural_v2.h",
-      "sha256": "02a5106febee1056500edf59a2221345f6cdf4140971f1edbe055862a35a73ff"
+      "sha256": "4025c064499f0f462d01a4232c0190b949318c28800756e5f154698a0b96c787"
+    },
+    {
+      "path": "include/storm/render/lod.h",
+      "sha256": "dcb3b46a75cce66e35ff18b0893fb6e13e3dfc535eaf87732454b8a265178061"
+    },
+    {
+      "path": "src/render/lod.cpp",
+      "sha256": "a22e25c7944da41334f1b0cd8f2539bc840601acdcd4864489701eb270b2cfb6"
+    },
+    {
+      "path": "world-definition/image.cpp",
+      "sha256": "0872e929eb3e7d530324edee6aa51acad9cadf7f772ed3e1b3847cc39df82f89"
+    },
+    {
+      "path": "world-definition/image.h",
+      "sha256": "0702c4647e87a51b8fe49ef78867ae8a7bcb0fcf4599893e9c4a99fcae72339c"
     }
   ],
   "ogre_archives": [
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreMainStatic.a",
-      "sha256": "6dc05f6ddd049950e3c4f469292c47437f61163d5e8802d64306c5978ec78661"
+      "sha256": "e50c2885d06e712ac7ba0abd2abdc79182f4f4fe8e831223801125308933083f"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreHlmsPbsStatic.a",
-      "sha256": "d4a13007180996d40bd75d1d4ce0e2acf37416e2c3248ea831771519d3dc39ec"
+      "sha256": "dd4449b13eae06489f75b3576216d849c4646d725fac8da2ea03f84fd54d8230"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreHlmsUnlitStatic.a",
-      "sha256": "27db26c0290831a1c8f4eab64aab22f70d818c7f9e8e44bc6144b3fba622e3e7"
+      "sha256": "1381733cdbcc81b12e76c1135213596f1ea04fba62339005168156444c05623b"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libRenderSystem_MetalStatic.a",
-      "sha256": "26428b604c2b2b5541635ed76e7ebe395eddad8e5495fdd5265b8c22d9bd5115"
+      "sha256": "92aa141b505521ded195f1ddc4c6de57c6444fd9eb4ba7a33e1a26479872e92d"
     },
     {
       "path": "third_party/ogre-next/include/OgreBuildSettings.h",
-      "sha256": "1df5439ce21b9897c217c4c6ab84ddd56721ee8e6482b50edd9728551957e647"
+      "sha256": "7d2641b62361e00bc741118984bdc4b7beaef6b21aa772b1a8c378eb7ad5df90"
     },
     {
       "path": "third_party/ogre-next/include/OgreGL3PlusBuildSettings.h",

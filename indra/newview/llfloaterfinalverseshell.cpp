@@ -385,6 +385,15 @@ struct AiCard
 };
 struct Model
 {
+    // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
+    struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
+    GeoPick geoPick;
+    bool walking = false;
+    // Ω-XXIII representation level (V3 procedural draft vs mapped massing) and time of day
+    std::string reprLevel, reprLabel, reprStatus, timeOfDay = "day";
+    bool reprAvailable = false;
+    size_t geoBuildings = 0;
+    std::string walkNote;
     // spatial service
     bool spatialUp = false;
     std::string spatialError, server, scopes;
@@ -536,6 +545,9 @@ struct Engine
         genesisDir = env("FINALVERSE_GENESIS_DIR");
         genesisProgress = env("FINALVERSE_GENESIS_PROGRESS");
         graphFile = env("FINALVERSE_CIVILIZATION_GRAPH");
+        localSiteFwd = env("FINALVERSE_LOCAL_SITE_FWD");
+        localSiteCas = env("FINALVERSE_LOCAL_SITE_CAS");
+        if (!localSiteFwd.empty() && startEntity.empty()) startEntity = "local-site";
         try
         {
             auto j = bj::parse(readSmall(casMapFile, 65536)).as_object();
@@ -648,8 +660,45 @@ struct Engine
     }
 
     // The single navigation path used by the UI, keyboard, breadcrumbs, history and the AI.
+    // Ω-XXII local Genesis site: a designed, east/north/up site definition (FINALVERSE_LOCAL_SITE_FWD
+    // + _CAS) the Viewer can open without the spatial catalog, so Genesis worlds grow and are
+    // explored when SpatialDB is unavailable. Labelled designed/demonstration; not a geographic scene.
+    std::string localSiteFwd, localSiteCas, localSiteScene;
+    bool openLocalSite()
+    {
+        if (localSiteFwd.empty()) return false;
+        try
+        {
+            const std::string raw = readSmall(localSiteFwd, 1 << 20);
+            const std::string wd = sha256(raw);
+            fwdBySha[wd] = localSiteFwd;
+            cas["cas:local-site"] = Cas{ "", localSiteFwd, localSiteCas };
+            auto fwd = bj::parse(raw).as_object();
+            Context c;
+            c.entity = "local-site";
+            c.scene = localSiteScene.empty() ? std::string(fwd.at("definition_id").as_string()) : localSiteScene;
+            c.label = "Genesis site (local, designed)";
+            c.sceneTitle = "Genesis site";
+            c.kind = "place"; c.domain = "geographic"; c.classification = "designed"; c.demo = true;
+            c.frame = "local site frame · metre"; c.transition = "semantic";
+            c.focus[0] = 620; c.focus[1] = -230; c.focus[2] = 2; c.focus[3] = 262; c.focus[4] = 262; c.focus[5] = 25;
+            c.path = { Crumb{ "local-site", c.label } };
+            c.warnings = { "Spatial catalog unavailable: showing the local designed Genesis site" };
+            bj::object man{ { "title", "Genesis site" }, { "resources", bj::array{ bj::object{ { "role", "world_definition" }, { "sha256", wd }, { "cas", "cas:local-site" } } } },
+                            { "camera", bj::object{ { "home", bj::object{ { "yaw", .8 }, { "pitch", -.3 } } } } } };
+            pan[0] = pan[1] = pan[2] = 0;
+            writeContext(c, man, "semantic", {});
+            currentManifest = man;
+            model.ctx = c;
+            startEntity = "local-site";
+            journeyPush(c.label);
+            return true;
+        }
+        catch (const std::exception& e) { toast(std::string("Local site unavailable: ") + e.what()); return false; }
+    }
     bool navigate(const std::string& target, const std::string& capability = {}, bool pushHistory = true, const std::string& repKind = {})
     {
+        if (target == "local-site" || (target.empty() && !localSiteFwd.empty())) return openLocalSite();
         const auto t0 = Clock::now();
         model.navigating = true;
         navStart = Clock::now();
@@ -826,11 +875,24 @@ struct Engine
         if (f == fwdBySha.end() || cm == cas.end()) throw std::runtime_error("scene world definition " + wd.substr(0, 12) + " is not in the local CAS (" + label + ")");
         auto& home = man.at("camera").as_object().at("home").as_object();
         if (!userCamera) { camYaw = num(home.at("yaw")); camPitch = num(home.at("pitch")); camDistance = 0; }
-        bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", c.scene }, { "fwd", f->second },
-                        { "cas", cm->second.objects }, { "definition_sha256", wd },
+        if (!revisionsLoaded) loadRevisions();
+        std::string useFwd = f->second, useCas = cm->second.objects, useWd = wd, useCtx = c.scene;
+        auto rv = revisions.find(wd);
+        model.reprAvailable = rv != revisions.end();
+        if (rv != revisions.end() && reprLevel != "mapped")
+        {
+            useFwd = rv->second.fwd; useCas = rv->second.cas; useWd = rv->second.definition; useCtx = rv->second.context;
+            model.reprLabel = rv->second.level + " · " + rv->second.label;
+            model.reprStatus = rv->second.status;
+        }
+        else if (rv != revisions.end()) { model.reprLabel = "V1 · mapped massing (published)"; model.reprStatus = "published scene"; }
+        else { model.reprLabel.clear(); model.reprStatus.clear(); }
+        bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", useCtx }, { "fwd", useFwd },
+                        { "cas", useCas }, { "definition_sha256", useWd },
                         { "focus", bj::object{ { "center", bj::array{ c.focus[0] + pan[0], c.focus[1] + pan[1], c.focus[2] + pan[2] } }, { "extent", bj::array{ c.focus[3], c.focus[4], c.focus[5] } } } },
                         { "transition", reducedMotion ? "none" : transition }, { "live", man.contains("live") }, { "orbit", orbit } };
         if (reducedMotion) ctl["reduced_motion"] = true;
+        ctl["quality"] = quality;
         bj::object cam{ { "yaw", camYaw }, { "pitch", camPitch } };
         if (camDistance > 0) cam["distance_m"] = camDistance;
         ctl["camera"] = cam;
@@ -848,6 +910,21 @@ struct Engine
         if (!model.style.empty()) ctl["style"] = model.style;
         if (model.sunSet) ctl["sun"] = bj::object{ { "elevation_deg", model.sunElevation }, { "azimuth_deg", model.sunAzimuth } };
         if (!genesisWorld.empty() && c.scene == genesisScene) ctl["genesis"] = bj::object{ { "stream", genesisStream }, { "world", genesisWorld } };
+        // Ω-XXII: street-level index, picked-building marker and the district's refinement overlay
+        currentWd = wd;
+        if (wd != walkLoadedFor) loadWalkIndex(wd);
+        if (!pickedId.empty())
+            ctl["overlays"].as_array().push_back(bj::object{ { "position", bj::array{ pickedPos[0], pickedPos[1], pickedPos[2] } }, { "radius", std::min(pickedRadius, 400.0) } });
+        // The Ω-XXII refinement overlay was authored against the mapped massing; it is not layered
+        // over a V3 representation (that would duplicate the refined building).
+        if (!geoWorkerDir.empty() && !ctl.contains("genesis") && useWd == wd)
+        {
+            const fs::path ov = fs::path(geoWorkerDir) / ("overlay-" + wd + ".jsonl");
+            // Ω-XXIII fix: the renderer requires a UUID world id. The Ω-XXII id "geo-overlay-<hex>" made
+            // the renderer refuse every control once an overlay existed (camera, style and sun froze).
+            const std::string u = wd.substr(0, 8) + "-" + wd.substr(8, 4) + "-" + wd.substr(12, 4) + "-" + wd.substr(16, 4) + "-" + wd.substr(20, 12);
+            if (fs::exists(ov)) ctl["genesis"] = bj::object{ { "stream", ov.string() }, { "world", u } };
+        }
         model.nativeKind.clear();
         if (!writePrivate(fs::path(frames) / "context.json", bj::serialize(ctl))) throw std::runtime_error("context.json write failed");
     }
@@ -881,6 +958,286 @@ struct Engine
         std::vector<std::string> hl;
         if (auto it = model.ctx.selectable.find(model.selected); it != model.ctx.selectable.end()) hl = it->second;
         try { writeContext(model.ctx, currentManifest, "none", hl); } catch (...) {}
+    }
+    // ------------------------------------------------------------------ Ω-XXII street level
+    // A GeoGenesis district publishes a derived walk/pick index (footprints in the scene's own
+    // east/north frame, eave heights, map evidence). Walking keeps the eye 1.65 m above the
+    // pavement and slides along building outlines instead of passing through them; a click casts
+    // a ray through the same camera the renderer uses and names the mapped building it meets.
+    struct GeoBuilding { std::string id; std::vector<std::array<double, 2>> ring; double minx = 0, miny = 0, maxx = 0, maxy = 0, eave = 8, cx = 0, cy = 0; std::vector<std::pair<std::string, std::string>> evidence; };
+    std::string walkIndexDir = std::getenv("FINALVERSE_WALK_INDEX_DIR") ? std::getenv("FINALVERSE_WALK_INDEX_DIR") : "";
+    std::string geoWorkerDir = std::getenv("FINALVERSE_GEO_WORKER_DIR") ? std::getenv("FINALVERSE_GEO_WORKER_DIR") : "";
+    std::string walkLoadedFor, currentWd;
+    std::vector<GeoBuilding> geo;
+    // Ω-XXIII versioned visual representations of a published scene (local drafts until an
+    // authorized publication): {of_definition -> fwd, cas, definition, context, level, label}.
+    // Presentation only: the authoritative scene pin, entity and walk/pick evidence stay the
+    // published ones; the Viewer labels the draft as procedural.
+    struct Revision { std::string of, fwd, cas, definition, context, level, label, status, specs; };
+    std::map<std::string, Revision> revisions;
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> reprSpecs;  // entity -> rows (V3)
+    void loadSpecs(const std::string& path)
+    {
+        try
+        {
+            const auto j = bj::parse(readSmall(path, 16 << 20)).as_object();
+            const std::string grammar = str(j, "grammar");
+            for (auto& b : j.at("buildings").as_array())
+            {
+                auto& o = b.as_object();
+                auto& ps = o.at("pieces").as_array();
+                if (ps.empty()) continue;
+                std::vector<std::pair<std::string, std::string>> rows;
+                auto& p0 = ps.front().as_object();
+                const std::string kind = str(p0, "kind");
+                const auto gpos = grammar.find("grammar.");
+                rows.emplace_back("Representation", "V3 · " + (gpos == std::string::npos ? grammar : grammar.substr(gpos + 8)) + " · procedural");
+                const double st = p0.contains("storeys") ? num(p0.at("storeys")) : 1;
+                rows.emplace_back("Building type", kind + (st > 1 ? " · " + fmt(st, 0) + " storeys" : ""));
+                if (p0.contains("eave")) rows.emplace_back("Eave · ridge", fmt(num(p0.at("eave")), 2) + " m · " + fmt(num(p0.at("eave")) + num(p0.at("rise")), 2) + " m (procedural)");
+                else if (p0.contains("height_m")) rows.emplace_back("Height", fmt(num(p0.at("height_m")), 1) + " m (procedural)");
+                rows.emplace_back("Hall pieces", std::to_string(ps.size()) + " from the mapped footprint");
+                reprSpecs[str(o, "entity")] = rows;
+            }
+            LL_INFOS("FinalverseShell") << "representation specs " << reprSpecs.size() << LL_ENDL;
+        }
+        catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "representation specs refused: " << e.what() << LL_ENDL; }
+    }
+    std::string reprLevel = "best";
+    bool revisionsLoaded = false;
+    void loadRevisions()
+    {
+        revisionsLoaded = true;
+        const char* f = std::getenv("FINALVERSE_REPRESENTATIONS");
+        if (!f || !*f) return;
+        try
+        {
+            const auto j = bj::parse(readSmall(f, 1 << 20)).as_object();
+            if (str(j, "schema") != "finalverse.representation-revisions/1") throw std::runtime_error("schema");
+            for (auto& r : j.at("revisions").as_array())
+            {
+                auto& o = r.as_object();
+                Revision v{ str(o, "of_definition"), str(o, "fwd"), str(o, "cas"), str(o, "definition"), str(o, "context"), str(o, "level"), str(o, "label"), str(o, "status"), str(o, "specs") };
+                if (!v.specs.empty()) loadSpecs(v.specs);
+                if (v.of.size() != 64 || v.definition.size() != 64 || v.context.size() != 36 || !fs::path(v.fwd).is_absolute() || !fs::path(v.cas).is_absolute()) throw std::runtime_error("revision fields");
+                if (sha256(readSmall(v.fwd, 1 << 20)) != v.definition) throw std::runtime_error("revision definition digest");
+                revisions[v.of] = v;
+            }
+            LL_INFOS("FinalverseShell") << "representation revisions " << revisions.size() << LL_ENDL;
+        }
+        catch (const std::exception& e) { revisions.clear(); LL_WARNS("FinalverseShell") << "representation revisions refused: " << e.what() << LL_ENDL; }
+    }
+    void setRepresentation(const std::string& level)
+    {
+        reprLevel = level;
+        model.reprLevel = level;
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        publish();
+    }
+    void setTimeOfDay(const std::string& tod)
+    {
+        // presentation presets: day (cinematic, 38 deg), golden hour (golden, 7 deg), night (-12 deg)
+        model.timeOfDay = tod;
+        model.sunSet = true;
+        if (tod == "golden") { model.style = "golden"; model.sunElevation = 7; model.sunAzimuth = 250; }
+        else if (tod == "night") { model.style = "cinematic"; model.sunElevation = -12; model.sunAzimuth = 280; }
+        else { model.timeOfDay = "day"; model.style = "cinematic"; model.sunElevation = 38; model.sunAzimuth = 215; }
+        toast(tod == "golden" ? "Golden hour" : tod == "night" ? "Night · lanterns lit" : "Daylight");
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        publish();
+    }
+    double eyeHeight = 1.65, bodyRadius = .35;
+    bool walking = false;
+    std::string pickedId, lastNearby;
+    double pickedPos[3]{}, pickedRadius = 0;
+    Clock::time_point lastNearbyAt{};
+    void loadWalkIndex(const std::string& wd)
+    {
+        walkLoadedFor = wd;
+        geo.clear();
+        pickedId.clear();
+        model.geoPick = Model::GeoPick{};
+        if (walkIndexDir.empty()) return;
+        const fs::path f = fs::path(walkIndexDir) / (wd + ".json");
+        if (!fs::exists(f)) { if (walking) { walking = model.walking = false; } model.geoBuildings = 0; return; }
+        try
+        {
+            auto j = bj::parse(readSmall(f, 64 << 20)).as_object();
+            if (str(j, "schema") != "finalverse.geogenesis-walk-index/1" || str(j, "scene_fwd_sha256") != wd) throw std::runtime_error("index does not match the scene");
+            eyeHeight = num(j.at("eye_height_m"));
+            bodyRadius = num(j.at("body_radius_m"));
+            for (auto& b : j.at("buildings").as_array())
+            {
+                auto& o = b.as_object();
+                GeoBuilding g;
+                g.id = o.at("id").is_string() ? std::string(o.at("id").as_string()) : std::string("unnamed");
+                g.eave = num(o.at("eave_m"));
+                g.minx = g.miny = 1e30; g.maxx = g.maxy = -1e30;
+                for (auto& pt : o.at("outline").as_array())
+                {
+                    auto& a = pt.as_array();
+                    const double x = num(a[0]), y = num(a[1]);
+                    g.ring.push_back({ x, y });
+                    g.minx = std::min(g.minx, x); g.maxx = std::max(g.maxx, x); g.miny = std::min(g.miny, y); g.maxy = std::max(g.maxy, y);
+                }
+                g.cx = (g.minx + g.maxx) / 2; g.cy = (g.miny + g.maxy) / 2;
+                for (auto& [k, v] : o.at("evidence").as_object())
+                    if (v.is_string()) g.evidence.emplace_back(std::string(k), std::string(v.as_string()));
+                    else if (v.is_null()) g.evidence.emplace_back(std::string(k), "not supplied");
+                geo.push_back(std::move(g));
+            }
+            LL_INFOS("FinalverseShell") << "walk index " << wd.substr(0, 12) << " buildings=" << geo.size() << LL_ENDL;
+        }
+        catch (const std::exception& e) { geo.clear(); LL_WARNS("FinalverseShell") << "walk index refused: " << e.what() << LL_ENDL; }
+        model.geoBuildings = geo.size();
+    }
+    static bool insideRing(const std::vector<std::array<double, 2>>& r, double x, double y)
+    {
+        bool in = false;
+        for (size_t i = 0, j = r.size() - 1; i < r.size(); j = i++)
+            if (((r[i][1] > y) != (r[j][1] > y)) && (x < (r[j][0] - r[i][0]) * (y - r[i][1]) / (r[j][1] - r[i][1] + 1e-12) + r[i][0])) in = !in;
+        return in;
+    }
+    static double edgeDistance(const std::vector<std::array<double, 2>>& r, double x, double y)
+    {
+        double best = 1e30;
+        for (size_t i = 0; i + 1 < r.size(); ++i)
+        {
+            const double ax = r[i][0], ay = r[i][1], bx = r[i + 1][0], by = r[i + 1][1];
+            const double vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy;
+            const double t = l2 > 0 ? llclamp(((x - ax) * vx + (y - ay) * vy) / l2, 0.0, 1.0) : 0;
+            best = std::min(best, std::hypot(x - (ax + t * vx), y - (ay + t * vy)));
+        }
+        return best;
+    }
+    const GeoBuilding* collides(double x, double y) const
+    {
+        for (auto& g : geo)
+            if (x > g.minx - bodyRadius && x < g.maxx + bodyRadius && y > g.miny - bodyRadius && y < g.maxy + bodyRadius &&
+                (insideRing(g.ring, x, y) || edgeDistance(g.ring, x, y) < bodyRadius))
+                return &g;
+        return nullptr;
+    }
+    void walkToggle()
+    {
+        if (model.ctx.scene.empty() || geo.empty()) { toast("Walking needs a mapped street district (no walk index for this scene)"); return; }
+        walking = !walking;
+        model.walking = walking;
+        userCamera = true;
+        if (walking)
+        {
+            // start on the focus, nudged out of any building, eye height above the pavement
+            double x = model.ctx.focus[0] + pan[0], y = model.ctx.focus[1] + pan[1];
+            for (int ring = 0; ring < 40 && collides(x, y); ++ring) { x += 1.0; y += (ring % 2 ? 1.0 : -1.0); }
+            pan[0] = x - model.ctx.focus[0]; pan[1] = y - model.ctx.focus[1]; pan[2] = eyeHeight - model.ctx.focus[2];
+            camPitch = -.04; camDistance = .45;
+            model.walkNote = "Walking · W/S move · A/D strafe · Q/E or ←/→ turn · G to stop";
+        }
+        else { camPitch = -.35; camDistance = 160; pan[2] = 0; model.walkNote.clear(); }
+        LL_INFOS("FinalverseShell") << "walk " << (walking ? "on" : "off") << LL_ENDL;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+    }
+    void walkStep(double forward, double strafe)
+    {
+        if (!walking) return;
+        const double fx = -std::sin(camYaw), fy = std::cos(camYaw), rx = std::cos(camYaw), ry = std::sin(camYaw);
+        const double x0 = model.ctx.focus[0] + pan[0], y0 = model.ctx.focus[1] + pan[1];
+        const double dx = fx * forward + rx * strafe, dy = fy * forward + ry * strafe;
+        double x = x0 + dx, y = y0 + dy;
+        bool slid = false;
+        if (collides(x, y))
+        {
+            // slide along the wall: try each axis separately
+            if (!collides(x0 + dx, y0)) { x = x0 + dx; y = y0; slid = true; }
+            else if (!collides(x0, y0 + dy)) { x = x0; y = y0 + dy; slid = true; }
+            else { model.walkNote = "Blocked by a mapped building · turn or step back"; LL_INFOS("FinalverseShell") << "walk blocked x=" << fmt(x0, 2) << " y=" << fmt(y0, 2) << LL_ENDL; publish(); return; }
+        }
+        pan[0] = x - model.ctx.focus[0]; pan[1] = y - model.ctx.focus[1];
+        model.walkNote = slid ? "Sliding along a building" : "Walking · W/S move · A/D strafe · Q/E or ←/→ turn · G to stop";
+        LL_INFOS("FinalverseShell") << "walk step x=" << fmt(x, 2) << " y=" << fmt(y, 2) << (slid ? " slid" : "") << LL_ENDL;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+        nearbyRefinement(x, y);
+    }
+    void walkTurn(double d)
+    {
+        if (!walking) return;
+        camYaw += d;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+    }
+    // Ray through normalised device coordinates of the Storm frame (the same orbit camera and
+    // 45 degree vertical field of view the renderer uses).
+    void pick(double ndcX, double ndcY, double aspect)
+    {
+        if (geo.empty() || model.ctx.scene.empty()) return;
+        const double d = camDistance > 0 ? camDistance : 160;
+        const double fx0 = model.ctx.focus[0] + pan[0], fy0 = model.ctx.focus[1] + pan[1], fz0 = model.ctx.focus[2] + pan[2];
+        const double cpx = fx0 + d * std::cos(camPitch) * std::sin(camYaw), cpy = fy0 - d * std::cos(camPitch) * std::cos(camYaw), cpz = fz0 - d * std::sin(camPitch);
+        double f[3] = { fx0 - cpx, fy0 - cpy, fz0 - cpz };
+        const double fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        for (auto& c : f) c /= fl;
+        double r[3] = { f[1], -f[0], 0 };  // f x up(0,0,1)
+        const double rl = std::max(1e-9, std::sqrt(r[0] * r[0] + r[1] * r[1]));
+        r[0] /= rl; r[1] /= rl;
+        const double u[3] = { r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0] };
+        const double th = std::tan(F_PI / 8);
+        double dir[3];
+        for (int k = 0; k < 3; ++k) dir[k] = f[k] + r[k] * ndcX * th * aspect + u[k] * ndcY * th;
+        const GeoBuilding* hit = nullptr;
+        double hx = 0, hy = 0, hz = 0;
+        for (double t = .2; t < 1500 && !hit; t += .25)
+        {
+            const double x = cpx + dir[0] * t, y = cpy + dir[1] * t, z = cpz + dir[2] * t;
+            if (z < 0) break;
+            for (auto& g : geo)
+                if (x >= g.minx && x <= g.maxx && y >= g.miny && y <= g.maxy && z <= g.eave + .5 && insideRing(g.ring, x, y)) { hit = &g; hx = x; hy = y; hz = z; break; }
+        }
+        if (!hit) { pickedId.clear(); model.geoPick = Model::GeoPick{}; toast("No mapped building under the pointer"); try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {} return; }
+        pickedId = hit->id;
+        pickedPos[0] = hit->cx; pickedPos[1] = hit->cy; pickedPos[2] = .3;
+        pickedRadius = std::max(2.0, .5 * std::hypot(hit->maxx - hit->minx, hit->maxy - hit->miny));
+        Model::GeoPick gp;
+        gp.id = hit->id;
+        static const std::map<std::string, std::string> names = { { "source", "Map source" }, { "source_release", "Release" }, { "height_status", "Height" }, { "render_height_basis", "Rendered height" },
+                                                                  { "geometry_status", "Geometry" }, { "geometry_confidence", "Confidence" }, { "appearance", "Appearance" }, { "profile", "Architecture profile" }, { "use", "Use" } };
+        for (auto& [k, v] : hit->evidence) if (names.count(k)) gp.rows.emplace_back(names.at(k), v);
+        gp.rows.emplace_back("Rendered eave", fmt(hit->eave, 1) + " m");
+        // Ω-XXIII: while the V3 representation is shown, name its architectural specification
+        if (reprLevel != "mapped" && revisions.count(currentWd))
+            if (auto rs = reprSpecs.find(hit->id); rs != reprSpecs.end())
+            {
+                std::vector<std::pair<std::string, std::string>> keep;
+                for (auto& r : gp.rows) if (r.first != "Architecture profile" && r.first != "Rendered eave" && r.first != "Rendered height") keep.push_back(r);
+                for (auto& r : rs->second) keep.push_back(r);
+                gp.rows = keep;
+            }
+        model.geoPick = gp;
+        LL_INFOS("FinalverseShell") << "pick building id=" << hit->id << " hit=(" << fmt(hx, 1) << "," << fmt(hy, 1) << "," << fmt(hz, 1) << ") eave=" << fmt(hit->eave, 1) << LL_ENDL;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+    }
+    // Automatic nearby refinement: while walking, the nearest mapped building within 20 m is
+    // offered to the GeoGenesis worker (Blender, bounded, one at a time); its validated variant
+    // arrives through the district's overlay stream without interrupting the walk.
+    void nearbyRefinement(double x, double y, const std::string& force = {})
+    {
+        if (geoWorkerDir.empty() || currentWd.empty()) return;
+        const GeoBuilding* best = nullptr;
+        double bd = 20;
+        for (auto& g : geo)
+        {
+            if (!force.empty() ? g.id != force : (g.eave < 2.8)) continue;
+            const double dd = force.empty() ? edgeDistance(g.ring, x, y) : 0;
+            if (dd < bd) { bd = dd; best = &g; }
+        }
+        if (!best || (best->id == lastNearby && force.empty())) return;
+        if (force.empty() && Clock::now() - lastNearbyAt < std::chrono::seconds(8)) return;
+        lastNearby = best->id;
+        lastNearbyAt = Clock::now();
+        const std::string id = LLUUID::generateNewID().asString();
+        bj::object req{ { "schema", "finalverse.geogenesis-nearby-request/1" }, { "request_id", id }, { "scene_fwd_sha256", currentWd }, { "building", best->id },
+                        { "eye", bj::array{ x, y } }, { "reason", force.empty() ? "walker within " + fmt(bd, 1) + " m" : "user request" } };
+        if (privateDir(geoWorkerDir)) writePrivate(fs::path(geoWorkerDir) / ("nearby-" + id + ".json"), bj::serialize(req));
+        LL_INFOS("FinalverseShell") << "nearby refinement request building=" << best->id << " distance=" << fmt(bd, 1) << LL_ENDL;
+        if (!force.empty()) toast("Blender refinement queued for this building · validated before it appears");
     }
     double declaredUnit() const
     {
@@ -943,6 +1300,7 @@ struct Engine
         bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", ids.at(kind) }, { "kind", kind },
                         { "transition", reducedMotion ? "none" : transition }, { kind, params } };
         if (reducedMotion) ctl["reduced_motion"] = true;
+        ctl["quality"] = quality;
         if (!model.style.empty() && kind != "astronomical") ctl["style"] = model.style;
         if (!writePrivate(fs::path(frames) / "context.json", bj::serialize(ctl))) { toast("context.json write failed"); return; }
         navStart = Clock::now();
@@ -983,6 +1341,19 @@ struct Engine
         model.nativeKind = "abstract";
         model.nativeLabel = fictional ? model.genesis.title + " · civilization (fictional)" : "Civilization relationships (demonstration)";
         journeyPush("Civilization graph");
+    }
+    // Ω-XXII rendering quality profile (presentation only; the renderer reports what it applied)
+    std::string quality = std::getenv("FINALVERSE_STORM_QUALITY") ? std::getenv("FINALVERSE_STORM_QUALITY") : "high";
+    void setQuality(const std::string& q)
+    {
+        if (q != "cinematic" && q != "high" && q != "balanced" && q != "performance") { toast("Unknown quality profile " + q); return; }
+        quality = q;
+        LL_INFOS("FinalverseShell") << "quality " << quality << LL_ENDL;
+        if (model.nativeKind == "scientific") goScientific(model.nativeModel);
+        else if (model.nativeKind == "abstract") goGraph();
+        else if (model.nativeKind == "astronomical") goAstronomical(false);
+        else if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        toast("Rendering quality: " + quality + " — presentation only, geometry and facts unchanged");
     }
     void setStyle(const std::string& st)
     {
@@ -2101,7 +2472,7 @@ struct LLFloaterFinalverseShell::Impl
             {
                 image->getGLTexture()->setSubImage(a.pixels, int(mm.width), int(mm.height), 0, 0, int(mm.width), int(mm.height), true);
                 nativeW = int(mm.width); nativeH = int(mm.height); nativeSeq = mm.sequence;
-                perfPresented++;
+                perfPresented++; stormFrames++;
                 transportMs.push_back(double(a.acquired_ns - mm.produced_ns) / 1e6);
                 displayMs.push_back(double(fvft::now_ns() - mm.produced_ns) / 1e6);
                 if (transportMs.size() > 600) transportMs.pop_front();
@@ -2112,11 +2483,23 @@ struct LLFloaterFinalverseShell::Impl
         return nativeW > 0 && image.notNull();
     }
     double perfT0 = 0;
+    // Ω-XXII experience: first-launch onboarding and the measured presentation rate
+    bool onboarding = false;
+    int fpsFrames = 0, stormFrames = 0;
+    double fpsT0 = 0, fpsShown = 0;
+    static std::string onboardingMarker()
+    {
+        const char* home = std::getenv("HOME");
+        return std::string(home ? home : "/tmp") + "/Library/Application Support/Finalverse/onboarding-complete";
+    }
     Mode mode = Mode::Explore;
     std::vector<Hit> hits;
     std::vector<std::string> focusOrder;
     int focusIndex = -1;
     bool showHelp = false, dragging = false, dragMoved = false;
+    bool immersive = true, hideUi = false;  // Ω-XXIII scene-first presentation
+    LLRectf worldUv;
+    bool haveWorld = false;
     // Ω-XIX command palette (Ctrl/Cmd+K): keyboard-first, context- and permission-aware.
     bool paletteOpen = false;
     std::string paletteQuery;
@@ -2186,6 +2569,10 @@ void LLFloaterFinalverseShell::onOpen(const LLSD&)
     m->engine->configure();
     m->engine->thread = std::thread([e = m->engine.get()] { e->run(); });
     m->opened = Clock::now();
+    {
+        const char* ob = std::getenv("FINALVERSE_ONBOARDING");  // 1: always show, 0: never
+        m->onboarding = ob ? std::string(ob) == "1" : !fs::exists(Impl::onboardingMarker());
+    }
     if (const char* sp = std::getenv("FINALVERSE_SHELL_SCRIPT"))
     {
         std::ifstream in(sp);
@@ -2248,9 +2635,20 @@ bool LLFloaterFinalverseShell::handleMouseUp(S32 x, S32 y, MASK mask)
         m->dragging = false;
         gFocusMgr.setKeyboardFocus(this);
         gFocusMgr.setMouseCapture(nullptr);
+        // Ω-XXII: a click (no drag) on the world picks the mapped building under the pointer
+        if (!m->dragMoved && m->engine) pickAt(x, y);
         return true;
     }
     return LLFloater::handleMouseUp(x, y, mask);
+}
+void LLFloaterFinalverseShell::pickAt(S32 x, S32 y)
+{
+    const S32 W = getRect().getWidth(), H = getRect().getHeight();
+    if (W <= 0 || H <= 0) return;
+    const double ia = m->nativeW > 0 && m->nativeH > 0 ? double(m->nativeW) / m->nativeH : 16.0 / 9.0, a = double(W) / H;
+    const double sx = a > ia ? 1.0 : a / ia, sy = a > ia ? ia / a : 1.0;
+    const double nx = (2.0 * x / W - 1) * sx, ny = (2.0 * y / H - 1) * sy;
+    m->engine->post([e = m->engine.get(), nx, ny, ia] { e->pick(nx, ny, ia); });
 }
 bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
 {
@@ -2261,6 +2659,7 @@ bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
         {
             m->dragX = x;
             m->dragY = y;
+            m->dragMoved = true;
             m->lastCamera = Clock::now();
             if (mask & (MASK_SHIFT | MASK_ALT)) m->engine->post([e = m->engine.get(), dx, dy] { e->panView(dx, dy); });  // Shift/Option-drag pans
             else m->engine->post([e = m->engine.get(), dx, dy] { e->camera(dx * .006, dy * .004, 1.0); });
@@ -2364,7 +2763,24 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
         return true;
     }
     if (key == KEY_BACKSPACE) { e->post([e] { e->back(false); }); return true; }
+    // Ω-XXII street level: G toggles walking; while walking W/S/A/D move, Q/E and ←/→ turn
+    if (key == 'G') { e->post([e] { e->walkToggle(); }); return true; }
+    if (m->view && m->view->walking)
+    {
+        const double step = (mask & MASK_SHIFT) ? 2.5 : 1.0;
+        if (key == 'W' || key == KEY_UP) { e->post([e, step] { e->walkStep(step, 0); }); return true; }
+        if (key == 'S' || key == KEY_DOWN) { e->post([e, step] { e->walkStep(-step, 0); }); return true; }
+        if (key == 'A') { e->post([e, step] { e->walkStep(0, -step); }); return true; }
+        if (key == 'D') { e->post([e, step] { e->walkStep(0, step); }); return true; }
+        if (key == 'Q' || key == KEY_LEFT) { e->post([e] { e->walkTurn(-.12); }); return true; }
+        if (key == 'E' || key == KEY_RIGHT) { e->post([e] { e->walkTurn(.12); }); return true; }
+    }
     if (key == 'H') { e->post([e] { e->navigate(e->startEntity); }); return true; }
+    // Ω-XXIII: P representation level, T time of day, I immersive, U hide the interface
+    if (key == 'P') { e->post([e] { e->setRepresentation(e->reprLevel == "mapped" ? "best" : "mapped"); }); return true; }
+    if (key == 'T') { e->post([e] { const std::string t = e->model.timeOfDay; e->setTimeOfDay(t == "day" ? "golden" : t == "golden" ? "night" : "day"); }); return true; }
+    if (key == 'I') { m->immersive = !m->immersive; return true; }
+    if (key == 'U') { m->hideUi = !m->hideUi; return true; }
     if (key == 'R') { e->post([e] { e->resetCamera(); }); return true; }
     if (key == 'F') { e->post([e] { e->frameSelected(); }); return true; }
     if (key == 'V')
@@ -2430,6 +2846,7 @@ void LLFloaterFinalverseShell::draw()
     const Model* v = m->view.get();
     Engine* eng = m->engine.get();
     const bool compact = W < 1180, wide = W > 1700;
+    if (auto* askBox = findChild<LLLineEditor>("ask")) if (askBox->getVisible() == m->hideUi) askBox->setVisible(!m->hideUi);
 
     // ---- viewport: Storm frame, full bleed, cropped not stretched
     gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
@@ -2461,7 +2878,7 @@ void LLFloaterFinalverseShell::draw()
                 if (m->image.isNull()) m->image = LLViewerTextureManager::getLocalTexture(raw.get(), false);
                 else m->image->setSubImage(raw.get(), 0, 0, 1280, 720);
                 m->imageFrame = fr->number;
-                m->perfPresented++;
+                m->perfPresented++; m->stormFrames++;
             }
         }
         const float aspect = (float)W / std::max(1, H), imageAspect = (float)fw / fh;
@@ -2472,6 +2889,8 @@ void LLFloaterFinalverseShell::draw()
         if (nativeImage) std::swap(b, tp);  // native rows are top-first: flip with texture coordinates
         gGL.color4f(1, 1, 1, 1);
         gl_draw_scaled_image(0, 0, W, H, m->image, LLColor4::white, LLRectf(l, tp, r, b));
+        m->worldUv = LLRectf(l, tp, r, b);  // Ω-XXIII: re-issued on top in cinematic mode
+        m->haveWorld = true;
     }
     else
     {
@@ -2479,7 +2898,7 @@ void LLFloaterFinalverseShell::draw()
         for (S32 y = 0; y < H; y += 56) gl_line_2d(0, y, W, y, LLColor4(1, 1, 1, .022f));
     }
     // Legibility gradients (top and bottom), never over the centre of the world.
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < (m->immersive ? 12 : 20); ++i)
     {
         const float a = (1.f - i / 20.f);
         gl_rect_2d(0, H - i * 6, W, H - i * 6 - 6, LLColor4(0, 0, 0, a * .38f), true);
@@ -2545,9 +2964,39 @@ void LLFloaterFinalverseShell::draw()
             else if (state == MS_REPLICA_BACKOFF) { label = "RECONNECTING"; col = T.warn; }
             else { label = "WORLD OFFLINE"; col = T.warn; }
         }
-        std::string detail = v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
+        // Ω-XXII progressive disclosure: revision counters and editions are for Analyze/Develop
+        std::string detail = m->mode == Mode::Explore ? (v->liveConfigured ? std::string("living world") : std::string()) : v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
         if (m->mode == Mode::Develop && v->spatialUp) detail += " · ed " + std::to_string(v->edition);
         const S32 pw = width(label, 0, true) + width(detail, 0) + 54, px = W - 20 - pw;
+        // Ω-XXII quality profile pill: visible, controllable, and honest about what the renderer applied
+        {
+            // Storm's presented frame rate (new renderer frames shown), not the UI redraw rate
+            if (t - m->fpsT0 >= 1.0) { m->fpsShown = m->stormFrames / (t - m->fpsT0); m->stormFrames = 0; m->fpsT0 = t; }
+            static const char* names[] = { "cinematic", "high", "balanced", "performance" };
+            static const char* labels[] = { "Cinematic", "High", "Balanced", "Performance" };
+            int qi = 1;
+            for (int i = 0; i < 4; ++i) if (eng->quality == names[i]) qi = i;
+            uint32_t applied = 0;
+            { std::lock_guard g(eng->nativeMetaM); applied = eng->nativeMeta.reserved; }
+            const bool confirmed = applied == uint32_t(qi + 1);
+            const std::string ql = std::string(labels[qi]) + (confirmed ? "" : " · applying");
+            const std::string qd = m->fpsShown > 0 ? "Storm " + fmt(m->fpsShown, 0) + " fps" : std::string();
+            const S32 qw = width(ql, 0, true) + (qd.empty() ? 0 : width(qd, 0) + 10) + 46, qx = px - 10 - qw;
+            const LLRect qr(qx, top - 6, px - 10, top - 40);
+            panel(qr.mLeft, qr.mTop, qr.mRight, qr.mBottom, 17.f, true);
+            if (m->focused("quality")) focusRing(qr, 16);
+            // a small diamond: filled when the renderer confirmed the profile
+            const F32 dx = (F32)qx + 18, dy = (F32)top - 23;
+            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+            gGL.color4fv((confirmed ? T.accent : T.ink3).mV);
+            gGL.begin(LLRender::TRIANGLES);
+            gGL.vertex2f(dx, dy + 6); gGL.vertex2f(dx - 6, dy); gGL.vertex2f(dx + 6, dy);
+            gGL.vertex2f(dx, dy - 6); gGL.vertex2f(dx + 6, dy); gGL.vertex2f(dx - 6, dy);
+            gGL.end();
+            S32 qa = text(ql, qx + 32, top - 28, T.ink, 0, true);
+            if (!qd.empty()) text(qd, qa + 10, top - 28, T.ink3, 0);
+            m->hit(qr, [eng, qi] { eng->post([eng, qi] { static const char* n[] = { "cinematic", "high", "balanced", "performance" }; eng->setQuality(n[(qi + 1) % 4]); }); }, "quality");
+        }
         panel(px, top - 6, W - 20, top - 40, 17.f, true);
         const float pulse = (state == MS_REPLICA_LIVE && !eng->reducedMotion) ? (float)(.55 + .45 * std::sin(t * 3.2)) : 1.f;
         dot((F32)px + 18, (F32)top - 23, 8 * pulse + 2, alpha(col, .22f));
@@ -2607,7 +3056,7 @@ void LLFloaterFinalverseShell::draw()
         std::string units;
         for (auto& r : c.reps) if (r.id == c.repId) units = r.units;
         const std::string cl = classLabel(c.classification, c.demo);
-        const std::string line1 = c.frame + " · " + units + (c.frames.empty() ? "" : " · " + c.frames.front().accuracy);
+        const std::string line1 = m->mode == Mode::Explore ? std::string(c.demo ? "demonstration content" : "derived from its sources") : c.frame + " · " + units + (c.frames.empty() ? "" : " · " + c.frames.front().accuracy);
         const S32 cw = std::max(width(line1, 0), width(cl, 0, true) + 22) + 28, cx = W - 20 - cw, cy = crumbY - 22;
         panel(cx, cy, W - 20, cy - 46, 12.f);
         dot((F32)cx + 16, (F32)cy - 15, 4, classColour(c.classification, c.demo));
@@ -2615,9 +3064,29 @@ void LLFloaterFinalverseShell::draw()
         text(line1, cx + 14, cy - 38, T.ink2, 0);
     }
 
+    // ================================================================ Ω-XXIII representation + time pill
+    if (!c.entity.empty() && v->reprAvailable && eng)
+    {
+        const bool draft = v->reprLevel != "mapped";
+        const std::string rl = v->reprLabel.empty() ? "V1 · mapped massing" : v->reprLabel;
+        const std::string tl = v->timeOfDay == "golden" ? "Golden hour" : v->timeOfDay == "night" ? "Night" : "Day";
+        const S32 rw = width(rl, 0, true) + 40, tw = width(tl, 0, true) + 36, ph = 30;
+        const S32 x1 = W - 20, x0 = x1 - rw - tw - 6, y0 = crumbY - 76, y1 = y0 - ph;
+        panel(x0, y0, x1, y1, 15.f, true);
+        const LLRect rr(x0 + 3, y0 - 3, x0 + rw, y1 + 3), tr(x0 + rw + 3, y0 - 3, x1 - 3, y1 + 3);
+        roundRect(rr.mLeft, rr.mTop, rr.mRight, rr.mBottom, 12.f, draft ? alpha(T.demo, .18f) : T.accentSoft);
+        dot((F32)rr.mLeft + 14, (F32)(y0 - ph / 2), 4.f, draft ? T.demo : T.derived);
+        text(rl, rr.mLeft + 26, y0 - 20, T.ink, 0, true);
+        text(tl, tr.mLeft + 18, y0 - 20, T.ink2, 0, true);
+        m->hit(rr, [eng] { eng->post([eng] { eng->setRepresentation(eng->reprLevel == "mapped" ? "best" : "mapped"); }); }, "repr-level");
+        m->hit(tr, [eng] { eng->post([eng] { const std::string t = eng->model.timeOfDay; eng->setTimeOfDay(t == "day" ? "golden" : t == "golden" ? "night" : "day"); }); }, "time-of-day");
+        if (draft && !v->reprStatus.empty() && !m->immersive)
+            text(v->reprStatus, x1 - 6, y1 - 16, T.ink3, 0, false, LLFontGL::RIGHT);
+    }
+
     // ================================================================ left: here / residents
     const S32 railL = 20, railR = compact ? 270 : 330, railTop = crumbY - 30, railBottom = 120;
-    const bool showRail = m->mode != Mode::Develop || wide;
+    const bool showRail = (m->mode != Mode::Develop || wide) && !v->walking && !(m->immersive && m->mode == Mode::Explore);  // Ω-XXII/XXIII: world-first
     const bool nativeCtx = !v->nativeKind.empty();
     if (showRail && !c.entity.empty() && !nativeCtx)
     {
@@ -3375,14 +3844,62 @@ void LLFloaterFinalverseShell::draw()
     else if (v->spatialError.size() && !v->spatialUp)
     {
         const std::string l1 = "Spatial service unreachable", l2 = v->spatialError + " · retrying every 2 s";
+        if (nativeImage || fr)
+        {
+            // Ω-XXII world-first: a world is on screen (native contexts render without the
+            // spatial service), so the notice stays out of its centre, above the ask bar.
+            const std::string n = "Catalog offline · native worlds still available · retrying";
+            const S32 w = width(n, 0) + 40, l = (W - w) / 2;
+            panel(l, 128, l + w, 100, 14.f, true);
+            dot((F32)l + 16, 114.f, 3.5f, T.warn);
+            text(n, l + 26, 109, T.ink2, 0);
+        }
+        else
+        {
         const S32 w = std::max(width(l1, 2, true), width(l2, 0)) + 60, l = (W - w) / 2, tt = H / 2 + 34;
         panel(l, tt, l + w, tt - 70, 18.f, true);
         text(l1, W / 2, tt - 30, T.bad, 2, true, LLFontGL::HCENTER);
         text(clip(l2, w - 40, 0), W / 2, tt - 52, T.ink2, 0, false, LLFontGL::HCENTER);
+        }
     }
     else if (!fr && !c.entity.empty())
     {
         text("Storm renderer starting…", W / 2, H / 2, T.ink2, 1, false, LLFontGL::HCENTER);
+    }
+
+    // ================================================================ Ω-XXII street level HUD + picked building
+    if (v->walking && !v->walkNote.empty())
+    {
+        const S32 w = width(v->walkNote, 0) + 44, l = (W - w) / 2;
+        panel(l, 176, l + w, 146, 15.f, true);
+        dot((F32)l + 18, 161.f, 4.f, T.live);
+        text(v->walkNote, l + 30, 156, T.ink, 0);
+    }
+    if (!v->geoPick.id.empty())
+    {
+        const S32 cw = 360, cx = W - 20 - cw, cy = H - 190, rows = (S32)v->geoPick.rows.size(), chh = 106 + rows * 20 + 44;
+        panel(cx, cy, cx + cw, cy - chh, 14.f, true);
+        text("MAPPED BUILDING", cx + 16, cy - 24, T.derived, 0, true);
+        text(clip(v->geoPick.id, cw - 32, 0), cx + 16, cy - 44, T.ink2, 0);
+        wrapped("Map geometry is evidence; values marked procedural are generated, not observed.", cx + 16, cy - 64, cw - 32, T.ink3, 0, 2);
+        S32 y = cy - 104;
+        for (auto& [k, val] : v->geoPick.rows)
+        {
+            text(k, cx + 16, y, T.ink3, 0);
+            text(clip(val, cw - 170, 0), cx + 150, y, (val.find("procedural") != std::string::npos || val == "unknown" || val == "not supplied") ? T.demo : T.ink, 0);
+            y -= 20;
+        }
+        auto button = [&](const std::string& label, S32 bx, const std::string& id, std::function<void()> f) {
+            const S32 bw = width(label, 0, true) + 24;
+            const LLRect rc(bx, y - 4, bx + bw, y - 30);
+            roundRect(rc.mLeft, rc.mTop, rc.mRight, rc.mBottom, 13, T.accentSoft);
+            if (m->focused(id)) focusRing(rc, 12);
+            text(label, bx + 12, y - 21, T.ink, 0, true);
+            m->hit(rc, f, id);
+            return bx + bw + 8;
+        };
+        S32 bx = button("Show source", cx + 16, "pick-source", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->ask("Show the source for building " + id); }); });
+        button("Refine with Blender", bx, "pick-refine", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->nearbyRefinement(0, 0, id); }); });
     }
 
     // ================================================================ toasts
@@ -3397,14 +3914,64 @@ void LLFloaterFinalverseShell::draw()
         }
     }
 
+    // ================================================================ Ω-XXII first-launch onboarding
+    if (m->onboarding)
+    {
+        gl_rect_2d(0, H, W, 0, LLColor4(T.bg.mV[0], T.bg.mV[1], T.bg.mV[2], .62f), true);
+        const S32 cw = llmin(W - 80, 1040), ch = 420, cx = (W - cw) / 2, cy = H / 2 + ch / 2;
+        panel(cx, cy, cx + cw, cy - ch, 22.f, true);
+        brandMark((F32)cx + 46, (F32)cy - 50, 1.3f, (float)t);
+        text("Welcome to FINALVERSE", cx + 78, cy - 58, T.ink, 3, true);
+        text("Intelligent worlds you can explore, create, analyse and simulate. Where would you like to begin?", cx + 40, cy - 96, T.ink2, 1);
+        struct Tile { const char* title; const char* line; Icon ic; LLColor4 tint; std::function<void()> go; };
+        auto finish = [this] {
+            m->onboarding = false;
+            std::error_code ec;
+            fs::create_directories(fs::path(Impl::onboardingMarker()).parent_path(), ec);
+            std::ofstream(Impl::onboardingMarker()) << "Ω-XXII onboarding completed\n";
+        };
+        const Tile tiles[] = {
+            { "Explore Earth", "A scientifically placed planet, live from orbit to street", Icon::Compass, T.derived, [eng] { eng->post([eng] { eng->goAstronomical(false); }); } },
+            { "Discover a world", "Lumina: a persistent fictional civilization with its own rules", Icon::Spark, T.violet, [eng] { eng->post([eng] { eng->genesisCreate("Create Lumina, a lantern-lit fictional city on a lake with an Archive, a Council and a Market; no tower may rise above the Archive."); }); } },
+            { "Create a world", "Describe a place; Genesis builds it while you explore", Icon::Plus, T.accent, [this] { m->mode = Mode::Create; } },
+            { "Open a scientific model", "Iron's crystal lattice and its X-ray diffraction", Icon::Cube, T.authentic, [eng] { eng->post([eng] { eng->goScientific("bcc-iron"); }); } },
+            { "Open an engineering model", "A robot's bearing: CAD, ISO 281 life, evidence", Icon::Ruler, T.demo, [eng] { eng->post([eng] { eng->ask("Find the industrial robot and show me its bearing"); }); } },
+        };
+        const S32 n = 5, gap = 14, tw = (cw - 80 - gap * (n - 1)) / n, th = 200, ty = cy - 136;
+        for (int i = 0; i < n; ++i)
+        {
+            const S32 l = cx + 40 + i * (tw + gap), r = l + tw;
+            const LLRect rc(l, ty, r, ty - th);
+            const std::string id = "onboard-" + std::to_string(i);
+            roundRect(rc.mLeft, rc.mTop, rc.mRight, rc.mBottom, 16, alpha(tiles[i].tint, .10f));
+            roundRect(rc.mLeft + 1, rc.mTop - 1, rc.mRight - 1, rc.mBottom + 1, 15, alpha(T.surface, .55f));
+            if (m->focused(id)) focusRing(rc, 16);
+            dot((F32)l + 34, (F32)ty - 38, 18, alpha(tiles[i].tint, .18f));
+            icon(tiles[i].ic, (F32)l + 34, (F32)ty - 38, tiles[i].tint, 1.1f);
+            text(tiles[i].title, l + 18, ty - 84, T.ink, 1, true);
+            wrapped(tiles[i].line, l + 18, ty - 110, tw - 30, T.ink2, 0, 4);
+            text("Start", l + 18, ty - th + 20, tiles[i].tint, 0, true);
+            m->hit(rc, [go = tiles[i].go, finish] { finish(); go(); }, id);
+        }
+        const std::string skip = "Skip — just show me the world";
+        const S32 sw = width(skip, 0) + 24;
+        const LLRect sr(cx + cw - 40 - sw, cy - ch + 44, cx + cw - 40, cy - ch + 16);
+        if (m->focused("onboard-skip")) focusRing(sr, 12);
+        text(skip, sr.mLeft + 12, sr.mBottom + 9, T.ink3, 0);
+        m->hit(sr, finish, "onboard-skip");
+        text("Everything you see is labelled: observed, derived, designed, simulated or fictional.", cx + 40, cy - ch + 26, T.ink3, 0);
+    }
+
     // ================================================================ shortcuts help
     if (m->showHelp)
     {
         static const char* rows[][2] = { { "1 – 4", "Explore · Create · Analyze · Develop" }, { "Ctrl+K", "Command palette (places, actions, AI)" }, { "/", "Ask FINALVERSE" }, { "F · V · Shift-drag", "Frame selection · presentation · pan" }, { "Tab / Shift+Tab", "Move focus" },
                                           { "Enter", "Activate focused item (twice on a place: enter it)" }, { "Alt+← / Alt+→  ·  Backspace", "Back / forward" },
-                                          { "H", "Home (Montréal)" }, { "Arrows · drag · wheel", "Orbit and zoom (presentation only)" }, { "R  ·  O", "Reset camera · orbit" },
+                                          { "H", "Home" }, { "Arrows · drag · wheel", "Orbit and zoom (presentation only)" }, { "R  ·  O", "Reset camera · orbit" },
+                                          { "G · W A S D · Q E", "Walk the street (collision, ground following)" }, { "P  ·  T", "Representation level · time of day" },
+                                          { "I  ·  U", "Immersive layout · hide interface (cinematic)" },
                                           { "Ctrl + / Ctrl −", "Text size" }, { "Esc", "Clear selection" } };
-        const S32 w = 600, h = 60 + 12 * 22, l = (W - w) / 2, tt = (H + h) / 2;
+        const S32 w = 600, h = 60 + 15 * 22, l = (W - w) / 2, tt = (H + h) / 2;
         panel(l, tt, l + w, tt - h, 18.f, true);
         text("Keyboard", l + 24, tt - 32, T.ink, 1, true);
         S32 y = tt - 60;
@@ -3764,6 +4331,15 @@ void LLFloaterFinalverseShell::draw()
         if (!v->style.empty()) chip("STYLE · " + v->style, W / 2 + 140, H - 96, T.accent);
     }
 
+    // Ω-XXIII cinematic screenshot mode (U): the world image is drawn again over every panel, so
+    // the interface keeps running (focus, scripted evidence) while only the world is visible.
+    if (m->hideUi && m->haveWorld && m->image.notNull())
+    {
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        gGL.color4f(1, 1, 1, 1);
+        gl_draw_scaled_image(0, 0, W, H, m->image, LLColor4::white, m->worldUv);
+        text("U · show interface", W - 24, 22, LLColor4(1, 1, 1, .28f), 0, false, LLFontGL::RIGHT);
+    }
     // ---- scripted UI (same code paths as the controls; for reproducible evidence). Runs after
     // the frame built its hit and focus lists, exactly like real input between frames.
     while (m->scriptNext < m->script.size() && t >= m->script[m->scriptNext].first && eng)
@@ -3903,7 +4479,23 @@ void LLFloaterFinalverseShell::draw()
             else if (arg == "graph") eng->post([eng] { eng->goGraph(); });
         }
         else if (cmd == "style") eng->post([eng, arg] { eng->setStyle(arg); });
+        else if (cmd == "repr") eng->post([eng, arg] { eng->setRepresentation(arg == "mapped" ? "mapped" : "best"); });
+        else if (cmd == "time") eng->post([eng, arg] { eng->setTimeOfDay(arg); });
+        else if (cmd == "immersive") m->immersive = arg != "off";
+        else if (cmd == "ui") m->hideUi = arg == "off";
+        else if (cmd == "quality") eng->post([eng, arg] { eng->setQuality(arg); });
+        else if (cmd == "walk") eng->post([eng, arg] { if ((arg == "on") != eng->walking) eng->walkToggle(); });
+        else if (cmd == "walkstep") eng->post([eng, arg] { double f = 1, s2 = 0; std::istringstream(arg) >> f >> s2; eng->walkStep(f, s2); });
+        else if (cmd == "walkturn") eng->post([eng, arg] { eng->walkTurn(std::atof(arg.c_str())); });
+        else if (cmd == "clickat") { double fx = .5, fy = .5; std::istringstream(arg) >> fx >> fy; pickAt(S32(fx * getRect().getWidth()), S32(fy * getRect().getHeight())); }
+        else if (cmd == "walkface") eng->post([eng] { if (!eng->pickedId.empty() && eng->walking) { const double dx = eng->pickedPos[0] - (eng->model.ctx.focus[0] + eng->pan[0]), dy = eng->pickedPos[1] - (eng->model.ctx.focus[1] + eng->pan[1]); eng->camYaw = std::atan2(-dx, dy); eng->walkTurn(0); } });
+        else if (cmd == "pickrefine") eng->post([eng] { if (!eng->pickedId.empty()) eng->nearbyRefinement(0, 0, eng->pickedId); });
+        else if (cmd == "onboarding") { if (arg == "show") m->onboarding = true; else m->onboarding = false; }
         else if (cmd == "genesis") eng->post([eng, arg] { eng->genesisCreate(arg); });
+        // Ω-XXII: Blender landmark refinement and Art Director style direction (typed jobs)
+        else if (cmd == "landmark") eng->post([eng, arg] { eng->genesisRefine(arg, "landmark"); });
+        else if (cmd == "artstyle") eng->post([eng, arg] { std::string st; double el = 7, az = 250; std::istringstream(arg) >> st >> el >> az;
+                                                          eng->genesisRefine("Art direction: " + st, "style:" + st + ":" + fmt(el, 1) + ":" + fmt(az, 1)); });
         else if (cmd == "return") eng->post([eng] { eng->returnBack(); });
         else if (cmd == "campus") eng->post([eng, arg] { double y = .75, p = -.2, d = 480, fx = 620, fy = -230; std::istringstream(arg) >> y >> p >> d >> fx >> fy;
                                                         eng->userCamera = true; eng->camYaw = y; eng->camPitch = p; eng->camDistance = d;

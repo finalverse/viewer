@@ -92,6 +92,7 @@ struct Control {
   std::string nativeKey, graphFile;
   bool native() const { return !kind.empty() && kind != "fwd"; }
   bool live = false, orbit = false, has_camera = false, reduced_motion = false;
+  std::string quality;  // Ω-XXII rendering quality profile (empty: keep the current one)
   Vec center{}, extent{};
   double yaw = .6, pitch = -.45, distance = 0;
   std::set<std::string> highlight;
@@ -110,7 +111,7 @@ Control control(const std::string &raw) {
   if (schema.ends_with("/0.3") && d.HasMember("kind") && text(d["kind"]) != "fwd") {
     // Ω-XX native context: astronomical or scientific, built by the renderer from an
     // identified model (no FWD, no CAS). Same sequence/context/transition semantics.
-    keys(d, {"schema", "sequence", "context", "kind", "transition"}, {"camera", "style", "sun", "astronomical", "scientific", "abstract", "reduced_motion"});
+    keys(d, {"schema", "sequence", "context", "kind", "transition"}, {"camera", "style", "sun", "astronomical", "scientific", "abstract", "reduced_motion", "quality"});
     c.sequence = integer(d["sequence"]);
     c.context = text(d["context"]);
     require(uuid(c.context), "context must be a UUID");
@@ -118,6 +119,7 @@ Control control(const std::string &raw) {
     c.transition = text(d["transition"]);
     require(c.transition == "semantic" || c.transition == "geometric" || c.transition == "none", "transition kind");
     if (d.HasMember("reduced_motion")) { require(d["reduced_motion"].IsBool(), "reduced_motion boolean"); c.reduced_motion = d["reduced_motion"].GetBool(); }
+    if (d.HasMember("quality")) { c.quality = text(d["quality"]); require(c.quality == "cinematic" || c.quality == "high" || c.quality == "balanced" || c.quality == "performance", "quality profile"); }
     if (d.HasMember("style")) { c.style = text(d["style"], 32); require(living::style_for(c.style, false).known, "visual style"); }
     if (c.kind == "astronomical") {
       require(d.HasMember("astronomical"), "astronomical parameters");
@@ -170,7 +172,7 @@ Control control(const std::string &raw) {
          {"live", "camera", "highlight", "overlays", "lighting", "orbit", "target_resident", "reduced_motion", "presentation", "frame"});
   else  // 0.3 (Ω-XX) adds the visual style and an explicit sun
     keys(d, {"schema", "sequence", "context", "fwd", "cas", "definition_sha256", "focus", "transition"},
-         {"live", "camera", "highlight", "overlays", "lighting", "orbit", "target_resident", "reduced_motion", "presentation", "frame", "style", "sun", "genesis"});
+         {"live", "camera", "highlight", "overlays", "lighting", "orbit", "target_resident", "reduced_motion", "presentation", "frame", "style", "sun", "genesis", "quality"});
   Control c;
   c.sequence = integer(d["sequence"]);
   c.context = text(d["context"]);
@@ -188,6 +190,7 @@ Control control(const std::string &raw) {
   if (d.HasMember("live")) { require(d["live"].IsBool(), "live boolean"); c.live = d["live"].GetBool(); }
   if (d.HasMember("orbit")) { require(d["orbit"].IsBool(), "orbit boolean"); c.orbit = d["orbit"].GetBool(); }
   if (d.HasMember("reduced_motion")) { require(d["reduced_motion"].IsBool(), "reduced_motion boolean"); c.reduced_motion = d["reduced_motion"].GetBool(); }
+    if (d.HasMember("quality")) { c.quality = text(d["quality"]); require(c.quality == "cinematic" || c.quality == "high" || c.quality == "balanced" || c.quality == "performance", "quality profile"); }
   if (d.HasMember("lighting")) {
     c.lighting = text(d["lighting"]);
     require(c.lighting == "daylight" || c.lighting == "sunset" || c.lighting == "studio", "lighting preset");
@@ -446,6 +449,39 @@ int main(int argc, char **argv) {
     if (hidden) cfg.vsync = false;  // nothing is presented on screen; pacing is the loop's own
     storm::Renderer renderer;
     need(renderer.initialize(cfg), renderer.error());
+    // Ω-XXII quality profile (presentation only, reported with every frame) and pipelined readback.
+    std::string qualityName = std::getenv("FINALVERSE_STORM_QUALITY") ? std::getenv("FINALVERSE_STORM_QUALITY") : "high";
+    need(qualityName == "cinematic" || qualityName == "high" || qualityName == "balanced" || qualityName == "performance", "FINALVERSE_STORM_QUALITY must be cinematic, high, balanced or performance");
+    auto profileFor = [&](const std::string &name) {
+      storm::QualityProfile q = storm::QualityProfile::preset(name);
+      if (std::getenv("FINALVERSE_STORM_MSAA")) q.msaa = msaa >= 4 ? 4 : 1;  // an explicit MSAA setting wins
+      if (const char *lod = std::getenv("FINALVERSE_STORM_LOD")) q.lod_enabled = std::string(lod) != "0";
+      return q;
+    };
+    need(renderer.set_quality(profileFor(qualityName)), renderer.error());
+    // Ω-XXIII: V3 street representations carry ~1.7 M triangles in ~1.4 k PBR surfaces.
+    need(renderer.set_budget(16384, 4000000), renderer.error());
+    const uint32_t captureLatency = uint32_t(std::clamp(std::atoi(std::getenv("FINALVERSE_STORM_CAPTURE_LATENCY") ? std::getenv("FINALVERSE_STORM_CAPTURE_LATENCY") : "2"), 0, 2));
+    need(renderer.set_capture_latency(captureLatency), renderer.error());
+    auto qualityCode = [](const std::string &n) { return n == "cinematic" ? 1u : n == "high" ? 2u : n == "balanced" ? 3u : n == "performance" ? 4u : 0u; };
+    // control sequence / settled flags of recent frames, so a pipelined frame carries the
+    // metadata of the frame its pixels came from (not of the frame just submitted)
+    struct FrameTag { uint64_t sequence = 0; uint32_t flags = 0; };
+    std::array<FrameTag, 8> frameTags{};
+    std::deque<double> readbackMs, publishTimes;
+    // Ω-XXII frame pacing on an absolute 60 Hz schedule (a sleep relative to each frame's start
+    // drifts to ~54 fps from timer slack). FINALVERSE_STORM_UNCAPPED=1 renders as fast as the GPU
+    // allows, for throughput measurements only.
+    const bool uncapped = std::getenv("FINALVERSE_STORM_UNCAPPED") && std::string(std::getenv("FINALVERSE_STORM_UNCAPPED")) == "1";
+    auto nextFrame = std::chrono::steady_clock::now();
+    auto pace = [&]() {
+      if (uncapped) return;
+      const auto period = std::chrono::nanoseconds(16666667);
+      nextFrame += period;
+      const auto now = std::chrono::steady_clock::now();
+      if (now > nextFrame + period) nextFrame = now;  // fell behind: resynchronise, never burst
+      std::this_thread::sleep_until(nextFrame);
+    };
     if (hidden) {
       int n = 0;
       SDL_Window **ws = SDL_GetWindows(&n);
@@ -460,6 +496,7 @@ int main(int argc, char **argv) {
       save(out / "transport.json", transport.discovery());
     }
     storm::SceneContexts contexts(renderer);
+    contexts.set_light_units(std::getenv("FINALVERSE_STORM_LIGHT_UNITS") ? float(std::atof(std::getenv("FINALVERSE_STORM_LIGHT_UNITS"))) : 1.6f);  // Ω-XXIII: glTF candela -> Storm HDR light units (calibrated on the lantern street)
     // Ω-XX Genesis runtime: worker-thread generation, frame-budgeted uploads, materialisation
     std::string previousControl, previousUpdate, updateHash, sync = "none", lastError;
     storm::genesis::Runtime genesis(renderer);
@@ -608,6 +645,11 @@ int main(int argc, char **argv) {
           if (raw != previousControl) {
             previousControl = raw;
             Control c = control(raw);
+            // Ω-XXII: the Viewer's quality selector (presentation only)
+            if (!c.quality.empty() && c.quality != renderer.quality().name) {
+              if (renderer.set_quality(profileFor(c.quality))) qualityName = c.quality;
+              else { refusals++; lastError = renderer.error(); }
+            }
             if (c.native()) {
               const double nowS = std::chrono::duration<double>(Clock::now() - started).count();
               if (!nativeActive || c.nativeKey != nativeKey || c.context != active.context) {
@@ -801,6 +843,17 @@ int main(int argc, char **argv) {
               // (a fixed curve on the sun elevation, documented; not a metered auto-exposure)
               if (!eng) st.look.exposure_ev += float(std::clamp((12.0 - st.sun_elevation_deg) / 16.0, 0.0, 1.0) * 1.4);
               if (const char *ao = std::getenv("FINALVERSE_STORM_SSAO")) st.look.ambient_occlusion = float(std::clamp(std::atof(ao), 0.0, 1.0));
+              if (!eng) {
+                // Ω-XXIII geographic look: a neutral urban ground beyond the tile (the Ω-XXI olive
+                // planet albedo read as a muddy background) and slightly desaturated shadows.
+                st.look.ground_colour[0] = .072f; st.look.ground_colour[1] = .068f; st.look.ground_colour[2] = .062f;
+                st.look.shadow_desaturate = std::max(st.look.shadow_desaturate, .22f);
+                st.look.aerial_scale = std::min(st.look.aerial_scale, 1.6f);
+                st.look.temperature += .05f;
+                if (st.sun_elevation_deg > 10.0) st.look.exposure_ev += .45f;  // RenderLab: Storm daylight read ~0.5 EV darker than Eevee/Cycles on identical content
+                // night presentation: eyes adapt to lantern light (a fixed, documented curve)
+                st.look.exposure_ev += float(std::clamp((-2.0 - st.sun_elevation_deg) / 6.0, 0.0, 1.0) * 2.2);
+              }
               need(renderer.set_presentation(st.look), renderer.error());
               const std::string key = styleName + "|" + std::to_string(st.sun_elevation_deg) + "|" + std::to_string(st.sun_azimuth_deg) + "|" + c.context;
               if (eng) {
@@ -819,6 +872,18 @@ int main(int argc, char **argv) {
                 const double centre[3] = {0, -6371000.0, 0};
                 renderer.set_planet_frame(centre, 6371.0, .001);
                 renderer.apply_atmospheric_lighting(st.key_intensity);
+                // Ω-XXIII day/night presentation: lantern lights and emissive silk/paper fade in as
+                // the sun sets (fully on 4 degrees below the horizon); below -2 degrees a dim cool
+                // moon fill replaces the absent sun. Presentation only, never world state.
+                const double el = st.sun_elevation_deg;
+                const float night = float(std::clamp((4.0 - el) / 8.0, 0.0, 1.0));
+                renderer.set_local_light_scale(night);
+                renderer.set_emissive_scale(night);
+                if (el < -2.0) {
+                  float moon[3];
+                  living::sun_vector(38.0, std::fmod(st.sun_azimuth_deg + 160.0, 360.0), moon);
+                  renderer.set_night_fill(float(std::clamp((-2.0 - el) / 6.0, 0.0, 1.0)), moon);
+                }
                 if (key != lookFor) {
                   const auto e0 = Clock::now();
                   const bool ok = renderer.set_environment_from_atmosphere();
@@ -975,12 +1040,17 @@ int main(int argc, char **argv) {
           const auto c0 = Clock::now();
           need(renderer.read_frame_into(transport.back_pixels(), transport.stride_for(captureW), captureW, captureH, fw, fh), renderer.error());
           lastCaptureMs = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+          readbackMs.push_back(lastCaptureMs); if (readbackMs.size() > 240) readbackMs.pop_front();
+          publishTimes.push_back(std::chrono::duration<double>(Clock::now() - started).count()); if (publishTimes.size() > 240) publishTimes.pop_front();
           fvft::SlotMeta &m = transport.back_meta();
-          m.frame_index = renderer.stats().frame_index; m.render_start_ns = t0ns; m.control_sequence = active.sequence; m.source_revision = 0;
+          frameTags[renderer.stats().frame_index % frameTags.size()] = {active.sequence, interpolatingN ? 0u : uint32_t(fvft::SETTLED)};
+          const FrameTag tagN = frameTags[renderer.stats().captured_frame_index % frameTags.size()];
+          m.frame_index = renderer.stats().captured_frame_index; m.render_start_ns = t0ns; m.control_sequence = tagN.sequence; m.source_revision = 0;
+          m.reserved = qualityCode(renderer.quality().name);
           m.triangles = renderer.triangle_count(); m.context_switches = switches; m.refusals = refusals;
           m.width = fw; m.height = fh; m.stride = transport.stride_for(fw); m.objects = renderer.object_count();
-          m.flags = interpolatingN ? 0u : uint32_t(fvft::SETTLED);
-          m.capture_ms = float(lastCaptureMs); m.switch_ms = float(lastSwitchMs); m.cpu_submit_ms = float(renderer.stats().frame_ms); m.gpu_wait_ms = 0;
+          m.flags = tagN.flags;
+          m.capture_ms = float(lastCaptureMs); m.switch_ms = float(lastSwitchMs); m.cpu_submit_ms = float(renderer.stats().frame_ms); m.gpu_wait_ms = float(renderer.stats().readback_wait_ms);
           const bool astro = native.kind == living::NativeScene::Kind::Astronomical;
           m.unit_to_metre = astro ? 1000.0 : native.science.model == "microstructure" ? 1e-6 : 1e-10;
           m.camera_distance_m = distance * m.unit_to_metre;
@@ -999,7 +1069,7 @@ int main(int argc, char **argv) {
         }
         frameMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
         if (frameMs.size() > 240) frameMs.pop_front();
-        std::this_thread::sleep_until(t0 + std::chrono::nanoseconds(16666667));
+        pace();
         continue;
       }
       const double settle = active.transition == "semantic" ? std::clamp((now - transitionStart) / 1.2, 0., 1.) : 1.;
@@ -1041,6 +1111,10 @@ int main(int argc, char **argv) {
           renderer.set_transform(s.id, off, sc);
         }
       }
+      {  // Ω-XXIII: local lights live in the same focus-rebased render space as the surfaces
+        const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
+        renderer.set_local_light_offset(lo);
+      }
       for (size_t b = 0; b < beacons.size(); b++) {
         const Vec p = beaconPositions[b];
         const float off[] = {float((p[0] - origin[0]) * unit - focus[0]), float((p[2] - origin[2]) * unit - focus[2]), float(-((p[1] - origin[1]) * unit - focus[1]))};
@@ -1077,17 +1151,23 @@ int main(int argc, char **argv) {
           uint32_t fw = 0, fh = 0;
           need(renderer.read_frame_into(transport.back_pixels(), transport.stride_for(captureW), captureW, captureH, fw, fh), renderer.error());
           lastCaptureMs = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+          readbackMs.push_back(lastCaptureMs); if (readbackMs.size() > 240) readbackMs.pop_front();
+          publishTimes.push_back(std::chrono::duration<double>(Clock::now() - started).count()); if (publishTimes.size() > 240) publishTimes.pop_front();
           fvft::SlotMeta &m = transport.back_meta();
-          m.frame_index = renderer.stats().frame_index;
+          const uint32_t flagsNow = (interpolating ? 0u : uint32_t(fvft::SETTLED)) | (active.live ? uint32_t(fvft::LIVE_WORLD) : 0u);
+          frameTags[renderer.stats().frame_index % frameTags.size()] = {active.sequence, flagsNow};
+          const FrameTag tag = frameTags[renderer.stats().captured_frame_index % frameTags.size()];
+          m.frame_index = renderer.stats().captured_frame_index;
           m.render_start_ns = t0ns;
-          m.control_sequence = active.sequence;
+          m.control_sequence = tag.sequence;
+          m.reserved = qualityCode(renderer.quality().name);
           m.source_revision = sourceRevision;
           m.triangles = renderer.triangle_count();
           m.context_switches = switches;
           m.refusals = refusals;
           m.width = fw; m.height = fh; m.stride = transport.stride_for(fw); m.objects = renderer.object_count();
-          m.flags = (interpolating ? 0u : uint32_t(fvft::SETTLED)) | (active.live ? uint32_t(fvft::LIVE_WORLD) : 0u);
-          m.capture_ms = float(lastCaptureMs); m.switch_ms = float(lastSwitchMs); m.cpu_submit_ms = float(renderer.stats().frame_ms); m.gpu_wait_ms = 0;
+          m.flags = tag.flags;
+          m.capture_ms = float(lastCaptureMs); m.switch_ms = float(lastSwitchMs); m.cpu_submit_ms = float(renderer.stats().frame_ms); m.gpu_wait_ms = float(renderer.stats().readback_wait_ms);
           m.unit_to_metre = unit; m.camera_distance_m = distance;
           fvft::copy_text(m.context, sizeof m.context, active.context);
           fvft::copy_text(m.definition_sha256, sizeof m.definition_sha256, active.definition);
@@ -1149,7 +1229,7 @@ int main(int argc, char **argv) {
       }
       frameMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
       if (frameMs.size() > 240) frameMs.pop_front();
-      if (!feed.path.empty() && now - lastStatus > .25) {
+      if ((!feed.path.empty() || haveContext) && now - lastStatus > .25) {  // Ω-XXIII: FWD contexts report too
         lastStatus = now;
         std::vector<double> sorted(frameMs.begin(), frameMs.end());
         std::sort(sorted.begin(), sorted.end());
@@ -1184,15 +1264,47 @@ int main(int argc, char **argv) {
         w.Key("frame_ms_p50"); w.Double(pct(.5));
         w.Key("frame_ms_p95"); w.Double(pct(.95));
         w.Key("frame_ms_max"); w.Double(sorted.empty() ? 0 : sorted.back());
+        // Ω-XXII: quality profile, LOD selection, readback wait and presented rate
+        {
+          std::vector<double> rb(readbackMs.begin(), readbackMs.end());
+          std::sort(rb.begin(), rb.end());
+          w.Key("readback_ms_p50"); w.Double(rb.empty() ? 0 : rb[rb.size() / 2]);
+          w.Key("frame_ms_p99"); w.Double(pct(.99));
+          const double span = publishTimes.size() > 1 ? publishTimes.back() - publishTimes.front() : 0;
+          w.Key("presented_fps"); w.Double(span > 0 ? double(publishTimes.size() - 1) / span : 0);
+          str(w, "quality", renderer.quality().name);
+          w.Key("capture_latency_frames"); w.Uint(captureLatency);
+          const auto &ls = renderer.lod_stats();
+          w.Key("lod"); w.StartObject();
+          w.Key("level0"); w.Uint(ls.levels[0]); w.Key("level1"); w.Uint(ls.levels[1]); w.Key("level2"); w.Uint(ls.levels[2]);
+          w.Key("selected_triangles"); w.Uint64(ls.triangles);
+          w.EndObject();
+        }
         w.Key("resident");
         w.StartObject();
         for (auto &[k, v] : byKind) { w.Key(k.c_str()); w.Int(v); }
         w.EndObject();
+        {  // Ω-XXIII scene-context PBR statistics
+          const auto &cs = contexts.stats();
+          w.Key("context"); w.StartObject();
+          w.Key("surfaces"); w.Uint64(cs.resident_surfaces);
+          w.Key("triangles"); w.Uint64(cs.resident_triangles);
+          w.Key("textured_surfaces"); w.Uint64(cs.textured_surfaces);
+          w.Key("textures"); w.Uint64(cs.resident_textures);
+          w.Key("texture_bytes"); w.Uint64(cs.resident_texture_bytes);
+          w.Key("lights"); w.Uint64(cs.resident_lights);
+          w.Key("load_ms"); w.Double(cs.last_load_ms);
+          w.Key("activation_ms"); w.Double(cs.last_activation_ms);
+          w.Key("texture_upload_ms"); w.Double(cs.last_texture_upload_ms);
+          w.Key("renderer_objects"); w.Uint(renderer.object_count());
+          w.Key("renderer_triangles"); w.Uint64(renderer.triangle_count());
+          w.EndObject();
+        }
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
         try { save(out / "genesis-status.json", {buf.GetString(), buf.GetSize()}); } catch (const std::exception &) {}
       }
-      std::this_thread::sleep_until(t0 + std::chrono::nanoseconds(16666667));
+      pace();
     }
     contexts.release();
     transport.close();  // state CLOSED, shared-memory name unlinked

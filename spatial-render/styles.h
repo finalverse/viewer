@@ -17,7 +17,7 @@ struct Style {
   bool known = true;
 };
 
-inline const char *kStyleNames[] = {"cinematic", "engineering", "scientific", "architectural", "stylized", "fantasy", "scifi", "historical", "abstract", "educational"};
+inline const char *kStyleNames[] = {"cinematic", "engineering", "scientific", "architectural", "stylized", "fantasy", "scifi", "historical", "abstract", "educational", "golden"};
 
 inline Style style_for(const std::string &name, bool engineering) {
   using P = storm::Presentation;
@@ -98,6 +98,16 @@ inline Style style_for(const std::string &name, bool engineering) {
     p.outline = 1.f; p.outline_additive = true; p.outline_sensitivity = .03f;
     p.outline_colour[0] = .2f; p.outline_colour[1] = 1.4f; p.outline_colour[2] = 2.2f;
     p.vignette = .4f; p.grain = 0.f;
+  } else if (name == "golden") {
+    // Ω-XXII cinematic evening (golden hour): low warm sun, long shadows, soft haze, gentle
+    // bloom on highlights. Presentation only, like every style.
+    p.tone_curve = P::ToneCurve::AgX;
+    p.exposure_ev = -1.05f; p.contrast = 1.16f; p.saturation = 1.08f; p.temperature = .08f; p.tint = .02f;
+    p.lift[0] = .004f; p.lift[1] = .002f; p.lift[2] = .010f;
+    p.gain[0] = 1.03f; p.gain[1] = 1.f; p.gain[2] = .97f;
+    p.bloom_strength = .16f; p.bloom_threshold = 1.05f; p.vignette = .3f; p.grain = .008f;
+    p.turbidity = 1.9f; p.aerial_scale = engineering ? 0.f : 2.2f;
+    s.sun_elevation_deg = 7; s.sun_azimuth_deg = 250;
   } else if (name == "educational") {
     p.exposure_ev = -1.f; p.saturation = 1.12f; p.contrast = 1.02f; p.vignette = .08f; p.grain = 0.f;
     p.outline = .35f; p.outline_sensitivity = .05f;
