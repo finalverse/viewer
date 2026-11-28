@@ -850,6 +850,7 @@ int main(int argc, char **argv) {
                 st.look.shadow_desaturate = std::max(st.look.shadow_desaturate, .22f);
                 st.look.aerial_scale = std::min(st.look.aerial_scale, 1.6f);
                 st.look.temperature += .05f;
+                if (st.sun_elevation_deg > 10.0) st.look.exposure_ev += .45f;  // RenderLab: Storm daylight read ~0.5 EV darker than Eevee/Cycles on identical content
                 // night presentation: eyes adapt to lantern light (a fixed, documented curve)
                 st.look.exposure_ev += float(std::clamp((-2.0 - st.sun_elevation_deg) / 6.0, 0.0, 1.0) * 2.2);
               }

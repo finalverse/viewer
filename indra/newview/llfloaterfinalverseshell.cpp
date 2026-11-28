@@ -389,6 +389,9 @@ struct Model
     struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
     GeoPick geoPick;
     bool walking = false;
+    // Ω-XXIII representation level (V3 procedural draft vs mapped massing) and time of day
+    std::string reprLevel, reprLabel, reprStatus, timeOfDay = "day";
+    bool reprAvailable = false;
     size_t geoBuildings = 0;
     std::string walkNote;
     // spatial service
@@ -872,8 +875,20 @@ struct Engine
         if (f == fwdBySha.end() || cm == cas.end()) throw std::runtime_error("scene world definition " + wd.substr(0, 12) + " is not in the local CAS (" + label + ")");
         auto& home = man.at("camera").as_object().at("home").as_object();
         if (!userCamera) { camYaw = num(home.at("yaw")); camPitch = num(home.at("pitch")); camDistance = 0; }
-        bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", c.scene }, { "fwd", f->second },
-                        { "cas", cm->second.objects }, { "definition_sha256", wd },
+        if (!revisionsLoaded) loadRevisions();
+        std::string useFwd = f->second, useCas = cm->second.objects, useWd = wd, useCtx = c.scene;
+        auto rv = revisions.find(wd);
+        model.reprAvailable = rv != revisions.end();
+        if (rv != revisions.end() && reprLevel != "mapped")
+        {
+            useFwd = rv->second.fwd; useCas = rv->second.cas; useWd = rv->second.definition; useCtx = rv->second.context;
+            model.reprLabel = rv->second.level + " · " + rv->second.label;
+            model.reprStatus = rv->second.status;
+        }
+        else if (rv != revisions.end()) { model.reprLabel = "V1 · mapped massing (published)"; model.reprStatus = "published scene"; }
+        else { model.reprLabel.clear(); model.reprStatus.clear(); }
+        bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", useCtx }, { "fwd", useFwd },
+                        { "cas", useCas }, { "definition_sha256", useWd },
                         { "focus", bj::object{ { "center", bj::array{ c.focus[0] + pan[0], c.focus[1] + pan[1], c.focus[2] + pan[2] } }, { "extent", bj::array{ c.focus[3], c.focus[4], c.focus[5] } } } },
                         { "transition", reducedMotion ? "none" : transition }, { "live", man.contains("live") }, { "orbit", orbit } };
         if (reducedMotion) ctl["reduced_motion"] = true;
@@ -900,10 +915,15 @@ struct Engine
         if (wd != walkLoadedFor) loadWalkIndex(wd);
         if (!pickedId.empty())
             ctl["overlays"].as_array().push_back(bj::object{ { "position", bj::array{ pickedPos[0], pickedPos[1], pickedPos[2] } }, { "radius", std::min(pickedRadius, 400.0) } });
-        if (!geoWorkerDir.empty() && !ctl.contains("genesis"))
+        // The Ω-XXII refinement overlay was authored against the mapped massing; it is not layered
+        // over a V3 representation (that would duplicate the refined building).
+        if (!geoWorkerDir.empty() && !ctl.contains("genesis") && useWd == wd)
         {
             const fs::path ov = fs::path(geoWorkerDir) / ("overlay-" + wd + ".jsonl");
-            if (fs::exists(ov)) ctl["genesis"] = bj::object{ { "stream", ov.string() }, { "world", "geo-overlay-" + wd.substr(0, 16) } };
+            // Ω-XXIII fix: the renderer requires a UUID world id. The Ω-XXII id "geo-overlay-<hex>" made
+            // the renderer refuse every control once an overlay existed (camera, style and sun froze).
+            const std::string u = wd.substr(0, 8) + "-" + wd.substr(8, 4) + "-" + wd.substr(12, 4) + "-" + wd.substr(16, 4) + "-" + wd.substr(20, 12);
+            if (fs::exists(ov)) ctl["genesis"] = bj::object{ { "stream", ov.string() }, { "world", u } };
         }
         model.nativeKind.clear();
         if (!writePrivate(fs::path(frames) / "context.json", bj::serialize(ctl))) throw std::runtime_error("context.json write failed");
@@ -949,6 +969,83 @@ struct Engine
     std::string geoWorkerDir = std::getenv("FINALVERSE_GEO_WORKER_DIR") ? std::getenv("FINALVERSE_GEO_WORKER_DIR") : "";
     std::string walkLoadedFor, currentWd;
     std::vector<GeoBuilding> geo;
+    // Ω-XXIII versioned visual representations of a published scene (local drafts until an
+    // authorized publication): {of_definition -> fwd, cas, definition, context, level, label}.
+    // Presentation only: the authoritative scene pin, entity and walk/pick evidence stay the
+    // published ones; the Viewer labels the draft as procedural.
+    struct Revision { std::string of, fwd, cas, definition, context, level, label, status, specs; };
+    std::map<std::string, Revision> revisions;
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> reprSpecs;  // entity -> rows (V3)
+    void loadSpecs(const std::string& path)
+    {
+        try
+        {
+            const auto j = bj::parse(readSmall(path, 16 << 20)).as_object();
+            const std::string grammar = str(j, "grammar");
+            for (auto& b : j.at("buildings").as_array())
+            {
+                auto& o = b.as_object();
+                auto& ps = o.at("pieces").as_array();
+                if (ps.empty()) continue;
+                std::vector<std::pair<std::string, std::string>> rows;
+                auto& p0 = ps.front().as_object();
+                const std::string kind = str(p0, "kind");
+                const auto gpos = grammar.find("grammar.");
+                rows.emplace_back("Representation", "V3 · " + (gpos == std::string::npos ? grammar : grammar.substr(gpos + 8)) + " · procedural");
+                const double st = p0.contains("storeys") ? num(p0.at("storeys")) : 1;
+                rows.emplace_back("Building type", kind + (st > 1 ? " · " + fmt(st, 0) + " storeys" : ""));
+                if (p0.contains("eave")) rows.emplace_back("Eave · ridge", fmt(num(p0.at("eave")), 2) + " m · " + fmt(num(p0.at("eave")) + num(p0.at("rise")), 2) + " m (procedural)");
+                else if (p0.contains("height_m")) rows.emplace_back("Height", fmt(num(p0.at("height_m")), 1) + " m (procedural)");
+                rows.emplace_back("Hall pieces", std::to_string(ps.size()) + " from the mapped footprint");
+                reprSpecs[str(o, "entity")] = rows;
+            }
+            LL_INFOS("FinalverseShell") << "representation specs " << reprSpecs.size() << LL_ENDL;
+        }
+        catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "representation specs refused: " << e.what() << LL_ENDL; }
+    }
+    std::string reprLevel = "best";
+    bool revisionsLoaded = false;
+    void loadRevisions()
+    {
+        revisionsLoaded = true;
+        const char* f = std::getenv("FINALVERSE_REPRESENTATIONS");
+        if (!f || !*f) return;
+        try
+        {
+            const auto j = bj::parse(readSmall(f, 1 << 20)).as_object();
+            if (str(j, "schema") != "finalverse.representation-revisions/1") throw std::runtime_error("schema");
+            for (auto& r : j.at("revisions").as_array())
+            {
+                auto& o = r.as_object();
+                Revision v{ str(o, "of_definition"), str(o, "fwd"), str(o, "cas"), str(o, "definition"), str(o, "context"), str(o, "level"), str(o, "label"), str(o, "status"), str(o, "specs") };
+                if (!v.specs.empty()) loadSpecs(v.specs);
+                if (v.of.size() != 64 || v.definition.size() != 64 || v.context.size() != 36 || !fs::path(v.fwd).is_absolute() || !fs::path(v.cas).is_absolute()) throw std::runtime_error("revision fields");
+                if (sha256(readSmall(v.fwd, 1 << 20)) != v.definition) throw std::runtime_error("revision definition digest");
+                revisions[v.of] = v;
+            }
+            LL_INFOS("FinalverseShell") << "representation revisions " << revisions.size() << LL_ENDL;
+        }
+        catch (const std::exception& e) { revisions.clear(); LL_WARNS("FinalverseShell") << "representation revisions refused: " << e.what() << LL_ENDL; }
+    }
+    void setRepresentation(const std::string& level)
+    {
+        reprLevel = level;
+        model.reprLevel = level;
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        publish();
+    }
+    void setTimeOfDay(const std::string& tod)
+    {
+        // presentation presets: day (cinematic, 38 deg), golden hour (golden, 7 deg), night (-12 deg)
+        model.timeOfDay = tod;
+        model.sunSet = true;
+        if (tod == "golden") { model.style = "golden"; model.sunElevation = 7; model.sunAzimuth = 250; }
+        else if (tod == "night") { model.style = "cinematic"; model.sunElevation = -12; model.sunAzimuth = 280; }
+        else { model.timeOfDay = "day"; model.style = "cinematic"; model.sunElevation = 38; model.sunAzimuth = 215; }
+        toast(tod == "golden" ? "Golden hour" : tod == "night" ? "Night · lanterns lit" : "Daylight");
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        publish();
+    }
     double eyeHeight = 1.65, bodyRadius = .35;
     bool walking = false;
     std::string pickedId, lastNearby;
@@ -1104,6 +1201,15 @@ struct Engine
                                                                   { "geometry_status", "Geometry" }, { "geometry_confidence", "Confidence" }, { "appearance", "Appearance" }, { "profile", "Architecture profile" }, { "use", "Use" } };
         for (auto& [k, v] : hit->evidence) if (names.count(k)) gp.rows.emplace_back(names.at(k), v);
         gp.rows.emplace_back("Rendered eave", fmt(hit->eave, 1) + " m");
+        // Ω-XXIII: while the V3 representation is shown, name its architectural specification
+        if (reprLevel != "mapped" && revisions.count(currentWd))
+            if (auto rs = reprSpecs.find(hit->id); rs != reprSpecs.end())
+            {
+                std::vector<std::pair<std::string, std::string>> keep;
+                for (auto& r : gp.rows) if (r.first != "Architecture profile" && r.first != "Rendered eave" && r.first != "Rendered height") keep.push_back(r);
+                for (auto& r : rs->second) keep.push_back(r);
+                gp.rows = keep;
+            }
         model.geoPick = gp;
         LL_INFOS("FinalverseShell") << "pick building id=" << hit->id << " hit=(" << fmt(hx, 1) << "," << fmt(hy, 1) << "," << fmt(hz, 1) << ") eave=" << fmt(hit->eave, 1) << LL_ENDL;
         try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
@@ -2391,6 +2497,9 @@ struct LLFloaterFinalverseShell::Impl
     std::vector<std::string> focusOrder;
     int focusIndex = -1;
     bool showHelp = false, dragging = false, dragMoved = false;
+    bool immersive = true, hideUi = false;  // Ω-XXIII scene-first presentation
+    LLRectf worldUv;
+    bool haveWorld = false;
     // Ω-XIX command palette (Ctrl/Cmd+K): keyboard-first, context- and permission-aware.
     bool paletteOpen = false;
     std::string paletteQuery;
@@ -2667,6 +2776,11 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
         if (key == 'E' || key == KEY_RIGHT) { e->post([e] { e->walkTurn(.12); }); return true; }
     }
     if (key == 'H') { e->post([e] { e->navigate(e->startEntity); }); return true; }
+    // Ω-XXIII: P representation level, T time of day, I immersive, U hide the interface
+    if (key == 'P') { e->post([e] { e->setRepresentation(e->reprLevel == "mapped" ? "best" : "mapped"); }); return true; }
+    if (key == 'T') { e->post([e] { const std::string t = e->model.timeOfDay; e->setTimeOfDay(t == "day" ? "golden" : t == "golden" ? "night" : "day"); }); return true; }
+    if (key == 'I') { m->immersive = !m->immersive; return true; }
+    if (key == 'U') { m->hideUi = !m->hideUi; return true; }
     if (key == 'R') { e->post([e] { e->resetCamera(); }); return true; }
     if (key == 'F') { e->post([e] { e->frameSelected(); }); return true; }
     if (key == 'V')
@@ -2732,6 +2846,7 @@ void LLFloaterFinalverseShell::draw()
     const Model* v = m->view.get();
     Engine* eng = m->engine.get();
     const bool compact = W < 1180, wide = W > 1700;
+    if (auto* askBox = findChild<LLLineEditor>("ask")) if (askBox->getVisible() == m->hideUi) askBox->setVisible(!m->hideUi);
 
     // ---- viewport: Storm frame, full bleed, cropped not stretched
     gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
@@ -2774,6 +2889,8 @@ void LLFloaterFinalverseShell::draw()
         if (nativeImage) std::swap(b, tp);  // native rows are top-first: flip with texture coordinates
         gGL.color4f(1, 1, 1, 1);
         gl_draw_scaled_image(0, 0, W, H, m->image, LLColor4::white, LLRectf(l, tp, r, b));
+        m->worldUv = LLRectf(l, tp, r, b);  // Ω-XXIII: re-issued on top in cinematic mode
+        m->haveWorld = true;
     }
     else
     {
@@ -2781,7 +2898,7 @@ void LLFloaterFinalverseShell::draw()
         for (S32 y = 0; y < H; y += 56) gl_line_2d(0, y, W, y, LLColor4(1, 1, 1, .022f));
     }
     // Legibility gradients (top and bottom), never over the centre of the world.
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < (m->immersive ? 12 : 20); ++i)
     {
         const float a = (1.f - i / 20.f);
         gl_rect_2d(0, H - i * 6, W, H - i * 6 - 6, LLColor4(0, 0, 0, a * .38f), true);
@@ -2947,9 +3064,29 @@ void LLFloaterFinalverseShell::draw()
         text(line1, cx + 14, cy - 38, T.ink2, 0);
     }
 
+    // ================================================================ Ω-XXIII representation + time pill
+    if (!c.entity.empty() && v->reprAvailable && eng)
+    {
+        const bool draft = v->reprLevel != "mapped";
+        const std::string rl = v->reprLabel.empty() ? "V1 · mapped massing" : v->reprLabel;
+        const std::string tl = v->timeOfDay == "golden" ? "Golden hour" : v->timeOfDay == "night" ? "Night" : "Day";
+        const S32 rw = width(rl, 0, true) + 40, tw = width(tl, 0, true) + 36, ph = 30;
+        const S32 x1 = W - 20, x0 = x1 - rw - tw - 6, y0 = crumbY - 76, y1 = y0 - ph;
+        panel(x0, y0, x1, y1, 15.f, true);
+        const LLRect rr(x0 + 3, y0 - 3, x0 + rw, y1 + 3), tr(x0 + rw + 3, y0 - 3, x1 - 3, y1 + 3);
+        roundRect(rr.mLeft, rr.mTop, rr.mRight, rr.mBottom, 12.f, draft ? alpha(T.demo, .18f) : T.accentSoft);
+        dot((F32)rr.mLeft + 14, (F32)(y0 - ph / 2), 4.f, draft ? T.demo : T.derived);
+        text(rl, rr.mLeft + 26, y0 - 20, T.ink, 0, true);
+        text(tl, tr.mLeft + 18, y0 - 20, T.ink2, 0, true);
+        m->hit(rr, [eng] { eng->post([eng] { eng->setRepresentation(eng->reprLevel == "mapped" ? "best" : "mapped"); }); }, "repr-level");
+        m->hit(tr, [eng] { eng->post([eng] { const std::string t = eng->model.timeOfDay; eng->setTimeOfDay(t == "day" ? "golden" : t == "golden" ? "night" : "day"); }); }, "time-of-day");
+        if (draft && !v->reprStatus.empty() && !m->immersive)
+            text(v->reprStatus, x1 - 6, y1 - 16, T.ink3, 0, false, LLFontGL::RIGHT);
+    }
+
     // ================================================================ left: here / residents
     const S32 railL = 20, railR = compact ? 270 : 330, railTop = crumbY - 30, railBottom = 120;
-    const bool showRail = (m->mode != Mode::Develop || wide) && !v->walking;  // Ω-XXII: walking is world-first
+    const bool showRail = (m->mode != Mode::Develop || wide) && !v->walking && !(m->immersive && m->mode == Mode::Explore);  // Ω-XXII/XXIII: world-first
     const bool nativeCtx = !v->nativeKind.empty();
     if (showRail && !c.entity.empty() && !nativeCtx)
     {
@@ -3830,9 +3967,11 @@ void LLFloaterFinalverseShell::draw()
     {
         static const char* rows[][2] = { { "1 – 4", "Explore · Create · Analyze · Develop" }, { "Ctrl+K", "Command palette (places, actions, AI)" }, { "/", "Ask FINALVERSE" }, { "F · V · Shift-drag", "Frame selection · presentation · pan" }, { "Tab / Shift+Tab", "Move focus" },
                                           { "Enter", "Activate focused item (twice on a place: enter it)" }, { "Alt+← / Alt+→  ·  Backspace", "Back / forward" },
-                                          { "H", "Home (Montréal)" }, { "Arrows · drag · wheel", "Orbit and zoom (presentation only)" }, { "R  ·  O", "Reset camera · orbit" },
+                                          { "H", "Home" }, { "Arrows · drag · wheel", "Orbit and zoom (presentation only)" }, { "R  ·  O", "Reset camera · orbit" },
+                                          { "G · W A S D · Q E", "Walk the street (collision, ground following)" }, { "P  ·  T", "Representation level · time of day" },
+                                          { "I  ·  U", "Immersive layout · hide interface (cinematic)" },
                                           { "Ctrl + / Ctrl −", "Text size" }, { "Esc", "Clear selection" } };
-        const S32 w = 600, h = 60 + 12 * 22, l = (W - w) / 2, tt = (H + h) / 2;
+        const S32 w = 600, h = 60 + 15 * 22, l = (W - w) / 2, tt = (H + h) / 2;
         panel(l, tt, l + w, tt - h, 18.f, true);
         text("Keyboard", l + 24, tt - 32, T.ink, 1, true);
         S32 y = tt - 60;
@@ -4192,6 +4331,15 @@ void LLFloaterFinalverseShell::draw()
         if (!v->style.empty()) chip("STYLE · " + v->style, W / 2 + 140, H - 96, T.accent);
     }
 
+    // Ω-XXIII cinematic screenshot mode (U): the world image is drawn again over every panel, so
+    // the interface keeps running (focus, scripted evidence) while only the world is visible.
+    if (m->hideUi && m->haveWorld && m->image.notNull())
+    {
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        gGL.color4f(1, 1, 1, 1);
+        gl_draw_scaled_image(0, 0, W, H, m->image, LLColor4::white, m->worldUv);
+        text("U · show interface", W - 24, 22, LLColor4(1, 1, 1, .28f), 0, false, LLFontGL::RIGHT);
+    }
     // ---- scripted UI (same code paths as the controls; for reproducible evidence). Runs after
     // the frame built its hit and focus lists, exactly like real input between frames.
     while (m->scriptNext < m->script.size() && t >= m->script[m->scriptNext].first && eng)
@@ -4331,6 +4479,10 @@ void LLFloaterFinalverseShell::draw()
             else if (arg == "graph") eng->post([eng] { eng->goGraph(); });
         }
         else if (cmd == "style") eng->post([eng, arg] { eng->setStyle(arg); });
+        else if (cmd == "repr") eng->post([eng, arg] { eng->setRepresentation(arg == "mapped" ? "mapped" : "best"); });
+        else if (cmd == "time") eng->post([eng, arg] { eng->setTimeOfDay(arg); });
+        else if (cmd == "immersive") m->immersive = arg != "off";
+        else if (cmd == "ui") m->hideUi = arg == "off";
         else if (cmd == "quality") eng->post([eng, arg] { eng->setQuality(arg); });
         else if (cmd == "walk") eng->post([eng, arg] { if ((arg == "on") != eng->walking) eng->walkToggle(); });
         else if (cmd == "walkstep") eng->post([eng, arg] { double f = 1, s2 = 0; std::istringstream(arg) >> f >> s2; eng->walkStep(f, s2); });
