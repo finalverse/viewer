@@ -385,6 +385,12 @@ struct AiCard
 };
 struct Model
 {
+    // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
+    struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
+    GeoPick geoPick;
+    bool walking = false;
+    size_t geoBuildings = 0;
+    std::string walkNote;
     // spatial service
     bool spatialUp = false;
     std::string spatialError, server, scopes;
@@ -889,6 +895,16 @@ struct Engine
         if (!model.style.empty()) ctl["style"] = model.style;
         if (model.sunSet) ctl["sun"] = bj::object{ { "elevation_deg", model.sunElevation }, { "azimuth_deg", model.sunAzimuth } };
         if (!genesisWorld.empty() && c.scene == genesisScene) ctl["genesis"] = bj::object{ { "stream", genesisStream }, { "world", genesisWorld } };
+        // Ω-XXII: street-level index, picked-building marker and the district's refinement overlay
+        currentWd = wd;
+        if (wd != walkLoadedFor) loadWalkIndex(wd);
+        if (!pickedId.empty())
+            ctl["overlays"].as_array().push_back(bj::object{ { "position", bj::array{ pickedPos[0], pickedPos[1], pickedPos[2] } }, { "radius", std::min(pickedRadius, 400.0) } });
+        if (!geoWorkerDir.empty() && !ctl.contains("genesis"))
+        {
+            const fs::path ov = fs::path(geoWorkerDir) / ("overlay-" + wd + ".jsonl");
+            if (fs::exists(ov)) ctl["genesis"] = bj::object{ { "stream", ov.string() }, { "world", "geo-overlay-" + wd.substr(0, 16) } };
+        }
         model.nativeKind.clear();
         if (!writePrivate(fs::path(frames) / "context.json", bj::serialize(ctl))) throw std::runtime_error("context.json write failed");
     }
@@ -922,6 +938,200 @@ struct Engine
         std::vector<std::string> hl;
         if (auto it = model.ctx.selectable.find(model.selected); it != model.ctx.selectable.end()) hl = it->second;
         try { writeContext(model.ctx, currentManifest, "none", hl); } catch (...) {}
+    }
+    // ------------------------------------------------------------------ Ω-XXII street level
+    // A GeoGenesis district publishes a derived walk/pick index (footprints in the scene's own
+    // east/north frame, eave heights, map evidence). Walking keeps the eye 1.65 m above the
+    // pavement and slides along building outlines instead of passing through them; a click casts
+    // a ray through the same camera the renderer uses and names the mapped building it meets.
+    struct GeoBuilding { std::string id; std::vector<std::array<double, 2>> ring; double minx = 0, miny = 0, maxx = 0, maxy = 0, eave = 8, cx = 0, cy = 0; std::vector<std::pair<std::string, std::string>> evidence; };
+    std::string walkIndexDir = std::getenv("FINALVERSE_WALK_INDEX_DIR") ? std::getenv("FINALVERSE_WALK_INDEX_DIR") : "";
+    std::string geoWorkerDir = std::getenv("FINALVERSE_GEO_WORKER_DIR") ? std::getenv("FINALVERSE_GEO_WORKER_DIR") : "";
+    std::string walkLoadedFor, currentWd;
+    std::vector<GeoBuilding> geo;
+    double eyeHeight = 1.65, bodyRadius = .35;
+    bool walking = false;
+    std::string pickedId, lastNearby;
+    double pickedPos[3]{}, pickedRadius = 0;
+    Clock::time_point lastNearbyAt{};
+    void loadWalkIndex(const std::string& wd)
+    {
+        walkLoadedFor = wd;
+        geo.clear();
+        pickedId.clear();
+        model.geoPick = Model::GeoPick{};
+        if (walkIndexDir.empty()) return;
+        const fs::path f = fs::path(walkIndexDir) / (wd + ".json");
+        if (!fs::exists(f)) { if (walking) { walking = model.walking = false; } model.geoBuildings = 0; return; }
+        try
+        {
+            auto j = bj::parse(readSmall(f, 64 << 20)).as_object();
+            if (str(j, "schema") != "finalverse.geogenesis-walk-index/1" || str(j, "scene_fwd_sha256") != wd) throw std::runtime_error("index does not match the scene");
+            eyeHeight = num(j.at("eye_height_m"));
+            bodyRadius = num(j.at("body_radius_m"));
+            for (auto& b : j.at("buildings").as_array())
+            {
+                auto& o = b.as_object();
+                GeoBuilding g;
+                g.id = o.at("id").is_string() ? std::string(o.at("id").as_string()) : std::string("unnamed");
+                g.eave = num(o.at("eave_m"));
+                g.minx = g.miny = 1e30; g.maxx = g.maxy = -1e30;
+                for (auto& pt : o.at("outline").as_array())
+                {
+                    auto& a = pt.as_array();
+                    const double x = num(a[0]), y = num(a[1]);
+                    g.ring.push_back({ x, y });
+                    g.minx = std::min(g.minx, x); g.maxx = std::max(g.maxx, x); g.miny = std::min(g.miny, y); g.maxy = std::max(g.maxy, y);
+                }
+                g.cx = (g.minx + g.maxx) / 2; g.cy = (g.miny + g.maxy) / 2;
+                for (auto& [k, v] : o.at("evidence").as_object())
+                    if (v.is_string()) g.evidence.emplace_back(std::string(k), std::string(v.as_string()));
+                    else if (v.is_null()) g.evidence.emplace_back(std::string(k), "not supplied");
+                geo.push_back(std::move(g));
+            }
+            LL_INFOS("FinalverseShell") << "walk index " << wd.substr(0, 12) << " buildings=" << geo.size() << LL_ENDL;
+        }
+        catch (const std::exception& e) { geo.clear(); LL_WARNS("FinalverseShell") << "walk index refused: " << e.what() << LL_ENDL; }
+        model.geoBuildings = geo.size();
+    }
+    static bool insideRing(const std::vector<std::array<double, 2>>& r, double x, double y)
+    {
+        bool in = false;
+        for (size_t i = 0, j = r.size() - 1; i < r.size(); j = i++)
+            if (((r[i][1] > y) != (r[j][1] > y)) && (x < (r[j][0] - r[i][0]) * (y - r[i][1]) / (r[j][1] - r[i][1] + 1e-12) + r[i][0])) in = !in;
+        return in;
+    }
+    static double edgeDistance(const std::vector<std::array<double, 2>>& r, double x, double y)
+    {
+        double best = 1e30;
+        for (size_t i = 0; i + 1 < r.size(); ++i)
+        {
+            const double ax = r[i][0], ay = r[i][1], bx = r[i + 1][0], by = r[i + 1][1];
+            const double vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy;
+            const double t = l2 > 0 ? llclamp(((x - ax) * vx + (y - ay) * vy) / l2, 0.0, 1.0) : 0;
+            best = std::min(best, std::hypot(x - (ax + t * vx), y - (ay + t * vy)));
+        }
+        return best;
+    }
+    const GeoBuilding* collides(double x, double y) const
+    {
+        for (auto& g : geo)
+            if (x > g.minx - bodyRadius && x < g.maxx + bodyRadius && y > g.miny - bodyRadius && y < g.maxy + bodyRadius &&
+                (insideRing(g.ring, x, y) || edgeDistance(g.ring, x, y) < bodyRadius))
+                return &g;
+        return nullptr;
+    }
+    void walkToggle()
+    {
+        if (model.ctx.scene.empty() || geo.empty()) { toast("Walking needs a mapped street district (no walk index for this scene)"); return; }
+        walking = !walking;
+        model.walking = walking;
+        userCamera = true;
+        if (walking)
+        {
+            // start on the focus, nudged out of any building, eye height above the pavement
+            double x = model.ctx.focus[0] + pan[0], y = model.ctx.focus[1] + pan[1];
+            for (int ring = 0; ring < 40 && collides(x, y); ++ring) { x += 1.0; y += (ring % 2 ? 1.0 : -1.0); }
+            pan[0] = x - model.ctx.focus[0]; pan[1] = y - model.ctx.focus[1]; pan[2] = eyeHeight - model.ctx.focus[2];
+            camPitch = -.04; camDistance = .45;
+            model.walkNote = "Walking · W/S move · A/D strafe · Q/E or ←/→ turn · G to stop";
+        }
+        else { camPitch = -.35; camDistance = 160; pan[2] = 0; model.walkNote.clear(); }
+        LL_INFOS("FinalverseShell") << "walk " << (walking ? "on" : "off") << LL_ENDL;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+    }
+    void walkStep(double forward, double strafe)
+    {
+        if (!walking) return;
+        const double fx = -std::sin(camYaw), fy = std::cos(camYaw), rx = std::cos(camYaw), ry = std::sin(camYaw);
+        const double x0 = model.ctx.focus[0] + pan[0], y0 = model.ctx.focus[1] + pan[1];
+        const double dx = fx * forward + rx * strafe, dy = fy * forward + ry * strafe;
+        double x = x0 + dx, y = y0 + dy;
+        bool slid = false;
+        if (collides(x, y))
+        {
+            // slide along the wall: try each axis separately
+            if (!collides(x0 + dx, y0)) { x = x0 + dx; y = y0; slid = true; }
+            else if (!collides(x0, y0 + dy)) { x = x0; y = y0 + dy; slid = true; }
+            else { model.walkNote = "Blocked by a mapped building · turn or step back"; LL_INFOS("FinalverseShell") << "walk blocked x=" << fmt(x0, 2) << " y=" << fmt(y0, 2) << LL_ENDL; publish(); return; }
+        }
+        pan[0] = x - model.ctx.focus[0]; pan[1] = y - model.ctx.focus[1];
+        model.walkNote = slid ? "Sliding along a building" : "Walking · W/S move · A/D strafe · Q/E or ←/→ turn · G to stop";
+        LL_INFOS("FinalverseShell") << "walk step x=" << fmt(x, 2) << " y=" << fmt(y, 2) << (slid ? " slid" : "") << LL_ENDL;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+        nearbyRefinement(x, y);
+    }
+    void walkTurn(double d)
+    {
+        if (!walking) return;
+        camYaw += d;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+    }
+    // Ray through normalised device coordinates of the Storm frame (the same orbit camera and
+    // 45 degree vertical field of view the renderer uses).
+    void pick(double ndcX, double ndcY, double aspect)
+    {
+        if (geo.empty() || model.ctx.scene.empty()) return;
+        const double d = camDistance > 0 ? camDistance : 160;
+        const double fx0 = model.ctx.focus[0] + pan[0], fy0 = model.ctx.focus[1] + pan[1], fz0 = model.ctx.focus[2] + pan[2];
+        const double cpx = fx0 + d * std::cos(camPitch) * std::sin(camYaw), cpy = fy0 - d * std::cos(camPitch) * std::cos(camYaw), cpz = fz0 - d * std::sin(camPitch);
+        double f[3] = { fx0 - cpx, fy0 - cpy, fz0 - cpz };
+        const double fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        for (auto& c : f) c /= fl;
+        double r[3] = { f[1], -f[0], 0 };  // f x up(0,0,1)
+        const double rl = std::max(1e-9, std::sqrt(r[0] * r[0] + r[1] * r[1]));
+        r[0] /= rl; r[1] /= rl;
+        const double u[3] = { r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0] };
+        const double th = std::tan(F_PI / 8);
+        double dir[3];
+        for (int k = 0; k < 3; ++k) dir[k] = f[k] + r[k] * ndcX * th * aspect + u[k] * ndcY * th;
+        const GeoBuilding* hit = nullptr;
+        double hx = 0, hy = 0, hz = 0;
+        for (double t = .2; t < 1500 && !hit; t += .25)
+        {
+            const double x = cpx + dir[0] * t, y = cpy + dir[1] * t, z = cpz + dir[2] * t;
+            if (z < 0) break;
+            for (auto& g : geo)
+                if (x >= g.minx && x <= g.maxx && y >= g.miny && y <= g.maxy && z <= g.eave + .5 && insideRing(g.ring, x, y)) { hit = &g; hx = x; hy = y; hz = z; break; }
+        }
+        if (!hit) { pickedId.clear(); model.geoPick = Model::GeoPick{}; toast("No mapped building under the pointer"); try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {} return; }
+        pickedId = hit->id;
+        pickedPos[0] = hit->cx; pickedPos[1] = hit->cy; pickedPos[2] = .3;
+        pickedRadius = std::max(2.0, .5 * std::hypot(hit->maxx - hit->minx, hit->maxy - hit->miny));
+        Model::GeoPick gp;
+        gp.id = hit->id;
+        static const std::map<std::string, std::string> names = { { "source", "Map source" }, { "source_release", "Release" }, { "height_status", "Height" }, { "render_height_basis", "Rendered height" },
+                                                                  { "geometry_status", "Geometry" }, { "geometry_confidence", "Confidence" }, { "appearance", "Appearance" }, { "profile", "Architecture profile" }, { "use", "Use" } };
+        for (auto& [k, v] : hit->evidence) if (names.count(k)) gp.rows.emplace_back(names.at(k), v);
+        gp.rows.emplace_back("Rendered eave", fmt(hit->eave, 1) + " m");
+        model.geoPick = gp;
+        LL_INFOS("FinalverseShell") << "pick building id=" << hit->id << " hit=(" << fmt(hx, 1) << "," << fmt(hy, 1) << "," << fmt(hz, 1) << ") eave=" << fmt(hit->eave, 1) << LL_ENDL;
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+    }
+    // Automatic nearby refinement: while walking, the nearest mapped building within 20 m is
+    // offered to the GeoGenesis worker (Blender, bounded, one at a time); its validated variant
+    // arrives through the district's overlay stream without interrupting the walk.
+    void nearbyRefinement(double x, double y, const std::string& force = {})
+    {
+        if (geoWorkerDir.empty() || currentWd.empty()) return;
+        const GeoBuilding* best = nullptr;
+        double bd = 20;
+        for (auto& g : geo)
+        {
+            if (!force.empty() ? g.id != force : (g.eave < 2.8)) continue;
+            const double dd = force.empty() ? edgeDistance(g.ring, x, y) : 0;
+            if (dd < bd) { bd = dd; best = &g; }
+        }
+        if (!best || (best->id == lastNearby && force.empty())) return;
+        if (force.empty() && Clock::now() - lastNearbyAt < std::chrono::seconds(8)) return;
+        lastNearby = best->id;
+        lastNearbyAt = Clock::now();
+        const std::string id = LLUUID::generateNewID().asString();
+        bj::object req{ { "schema", "finalverse.geogenesis-nearby-request/1" }, { "request_id", id }, { "scene_fwd_sha256", currentWd }, { "building", best->id },
+                        { "eye", bj::array{ x, y } }, { "reason", force.empty() ? "walker within " + fmt(bd, 1) + " m" : "user request" } };
+        if (privateDir(geoWorkerDir)) writePrivate(fs::path(geoWorkerDir) / ("nearby-" + id + ".json"), bj::serialize(req));
+        LL_INFOS("FinalverseShell") << "nearby refinement request building=" << best->id << " distance=" << fmt(bd, 1) << LL_ENDL;
+        if (!force.empty()) toast("Blender refinement queued for this building · validated before it appears");
     }
     double declaredUnit() const
     {
@@ -2316,9 +2526,20 @@ bool LLFloaterFinalverseShell::handleMouseUp(S32 x, S32 y, MASK mask)
         m->dragging = false;
         gFocusMgr.setKeyboardFocus(this);
         gFocusMgr.setMouseCapture(nullptr);
+        // Ω-XXII: a click (no drag) on the world picks the mapped building under the pointer
+        if (!m->dragMoved && m->engine) pickAt(x, y);
         return true;
     }
     return LLFloater::handleMouseUp(x, y, mask);
+}
+void LLFloaterFinalverseShell::pickAt(S32 x, S32 y)
+{
+    const S32 W = getRect().getWidth(), H = getRect().getHeight();
+    if (W <= 0 || H <= 0) return;
+    const double ia = m->nativeW > 0 && m->nativeH > 0 ? double(m->nativeW) / m->nativeH : 16.0 / 9.0, a = double(W) / H;
+    const double sx = a > ia ? 1.0 : a / ia, sy = a > ia ? ia / a : 1.0;
+    const double nx = (2.0 * x / W - 1) * sx, ny = (2.0 * y / H - 1) * sy;
+    m->engine->post([e = m->engine.get(), nx, ny, ia] { e->pick(nx, ny, ia); });
 }
 bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
 {
@@ -2329,6 +2550,7 @@ bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
         {
             m->dragX = x;
             m->dragY = y;
+            m->dragMoved = true;
             m->lastCamera = Clock::now();
             if (mask & (MASK_SHIFT | MASK_ALT)) m->engine->post([e = m->engine.get(), dx, dy] { e->panView(dx, dy); });  // Shift/Option-drag pans
             else m->engine->post([e = m->engine.get(), dx, dy] { e->camera(dx * .006, dy * .004, 1.0); });
@@ -2432,6 +2654,18 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
         return true;
     }
     if (key == KEY_BACKSPACE) { e->post([e] { e->back(false); }); return true; }
+    // Ω-XXII street level: G toggles walking; while walking W/S/A/D move, Q/E and ←/→ turn
+    if (key == 'G') { e->post([e] { e->walkToggle(); }); return true; }
+    if (m->view && m->view->walking)
+    {
+        const double step = (mask & MASK_SHIFT) ? 2.5 : 1.0;
+        if (key == 'W' || key == KEY_UP) { e->post([e, step] { e->walkStep(step, 0); }); return true; }
+        if (key == 'S' || key == KEY_DOWN) { e->post([e, step] { e->walkStep(-step, 0); }); return true; }
+        if (key == 'A') { e->post([e, step] { e->walkStep(0, -step); }); return true; }
+        if (key == 'D') { e->post([e, step] { e->walkStep(0, step); }); return true; }
+        if (key == 'Q' || key == KEY_LEFT) { e->post([e] { e->walkTurn(-.12); }); return true; }
+        if (key == 'E' || key == KEY_RIGHT) { e->post([e] { e->walkTurn(.12); }); return true; }
+    }
     if (key == 'H') { e->post([e] { e->navigate(e->startEntity); }); return true; }
     if (key == 'R') { e->post([e] { e->resetCamera(); }); return true; }
     if (key == 'F') { e->post([e] { e->frameSelected(); }); return true; }
@@ -2715,7 +2949,7 @@ void LLFloaterFinalverseShell::draw()
 
     // ================================================================ left: here / residents
     const S32 railL = 20, railR = compact ? 270 : 330, railTop = crumbY - 30, railBottom = 120;
-    const bool showRail = m->mode != Mode::Develop || wide;
+    const bool showRail = (m->mode != Mode::Develop || wide) && !v->walking;  // Ω-XXII: walking is world-first
     const bool nativeCtx = !v->nativeKind.empty();
     if (showRail && !c.entity.empty() && !nativeCtx)
     {
@@ -3496,6 +3730,41 @@ void LLFloaterFinalverseShell::draw()
         text("Storm renderer starting…", W / 2, H / 2, T.ink2, 1, false, LLFontGL::HCENTER);
     }
 
+    // ================================================================ Ω-XXII street level HUD + picked building
+    if (v->walking && !v->walkNote.empty())
+    {
+        const S32 w = width(v->walkNote, 0) + 44, l = (W - w) / 2;
+        panel(l, 176, l + w, 146, 15.f, true);
+        dot((F32)l + 18, 161.f, 4.f, T.live);
+        text(v->walkNote, l + 30, 156, T.ink, 0);
+    }
+    if (!v->geoPick.id.empty())
+    {
+        const S32 cw = 360, cx = W - 20 - cw, cy = H - 190, rows = (S32)v->geoPick.rows.size(), chh = 106 + rows * 20 + 44;
+        panel(cx, cy, cx + cw, cy - chh, 14.f, true);
+        text("MAPPED BUILDING", cx + 16, cy - 24, T.derived, 0, true);
+        text(clip(v->geoPick.id, cw - 32, 0), cx + 16, cy - 44, T.ink2, 0);
+        wrapped("Map geometry is evidence; values marked procedural are generated, not observed.", cx + 16, cy - 64, cw - 32, T.ink3, 0, 2);
+        S32 y = cy - 104;
+        for (auto& [k, val] : v->geoPick.rows)
+        {
+            text(k, cx + 16, y, T.ink3, 0);
+            text(clip(val, cw - 170, 0), cx + 150, y, (val.find("procedural") != std::string::npos || val == "unknown" || val == "not supplied") ? T.demo : T.ink, 0);
+            y -= 20;
+        }
+        auto button = [&](const std::string& label, S32 bx, const std::string& id, std::function<void()> f) {
+            const S32 bw = width(label, 0, true) + 24;
+            const LLRect rc(bx, y - 4, bx + bw, y - 30);
+            roundRect(rc.mLeft, rc.mTop, rc.mRight, rc.mBottom, 13, T.accentSoft);
+            if (m->focused(id)) focusRing(rc, 12);
+            text(label, bx + 12, y - 21, T.ink, 0, true);
+            m->hit(rc, f, id);
+            return bx + bw + 8;
+        };
+        S32 bx = button("Show source", cx + 16, "pick-source", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->ask("Show the source for building " + id); }); });
+        button("Refine with Blender", bx, "pick-refine", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->nearbyRefinement(0, 0, id); }); });
+    }
+
     // ================================================================ toasts
     {
         S32 y = 150;
@@ -4063,6 +4332,12 @@ void LLFloaterFinalverseShell::draw()
         }
         else if (cmd == "style") eng->post([eng, arg] { eng->setStyle(arg); });
         else if (cmd == "quality") eng->post([eng, arg] { eng->setQuality(arg); });
+        else if (cmd == "walk") eng->post([eng, arg] { if ((arg == "on") != eng->walking) eng->walkToggle(); });
+        else if (cmd == "walkstep") eng->post([eng, arg] { double f = 1, s2 = 0; std::istringstream(arg) >> f >> s2; eng->walkStep(f, s2); });
+        else if (cmd == "walkturn") eng->post([eng, arg] { eng->walkTurn(std::atof(arg.c_str())); });
+        else if (cmd == "clickat") { double fx = .5, fy = .5; std::istringstream(arg) >> fx >> fy; pickAt(S32(fx * getRect().getWidth()), S32(fy * getRect().getHeight())); }
+        else if (cmd == "walkface") eng->post([eng] { if (!eng->pickedId.empty() && eng->walking) { const double dx = eng->pickedPos[0] - (eng->model.ctx.focus[0] + eng->pan[0]), dy = eng->pickedPos[1] - (eng->model.ctx.focus[1] + eng->pan[1]); eng->camYaw = std::atan2(-dx, dy); eng->walkTurn(0); } });
+        else if (cmd == "pickrefine") eng->post([eng] { if (!eng->pickedId.empty()) eng->nearbyRefinement(0, 0, eng->pickedId); });
         else if (cmd == "onboarding") { if (arg == "show") m->onboarding = true; else m->onboarding = false; }
         else if (cmd == "genesis") eng->post([eng, arg] { eng->genesisCreate(arg); });
         // Ω-XXII: Blender landmark refinement and Art Director style direction (typed jobs)
