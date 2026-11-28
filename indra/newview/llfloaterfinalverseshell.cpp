@@ -536,6 +536,9 @@ struct Engine
         genesisDir = env("FINALVERSE_GENESIS_DIR");
         genesisProgress = env("FINALVERSE_GENESIS_PROGRESS");
         graphFile = env("FINALVERSE_CIVILIZATION_GRAPH");
+        localSiteFwd = env("FINALVERSE_LOCAL_SITE_FWD");
+        localSiteCas = env("FINALVERSE_LOCAL_SITE_CAS");
+        if (!localSiteFwd.empty() && startEntity.empty()) startEntity = "local-site";
         try
         {
             auto j = bj::parse(readSmall(casMapFile, 65536)).as_object();
@@ -648,8 +651,45 @@ struct Engine
     }
 
     // The single navigation path used by the UI, keyboard, breadcrumbs, history and the AI.
+    // Ω-XXII local Genesis site: a designed, east/north/up site definition (FINALVERSE_LOCAL_SITE_FWD
+    // + _CAS) the Viewer can open without the spatial catalog, so Genesis worlds grow and are
+    // explored when SpatialDB is unavailable. Labelled designed/demonstration; not a geographic scene.
+    std::string localSiteFwd, localSiteCas, localSiteScene;
+    bool openLocalSite()
+    {
+        if (localSiteFwd.empty()) return false;
+        try
+        {
+            const std::string raw = readSmall(localSiteFwd, 1 << 20);
+            const std::string wd = sha256(raw);
+            fwdBySha[wd] = localSiteFwd;
+            cas["cas:local-site"] = Cas{ "", localSiteFwd, localSiteCas };
+            auto fwd = bj::parse(raw).as_object();
+            Context c;
+            c.entity = "local-site";
+            c.scene = localSiteScene.empty() ? std::string(fwd.at("definition_id").as_string()) : localSiteScene;
+            c.label = "Genesis site (local, designed)";
+            c.sceneTitle = "Genesis site";
+            c.kind = "place"; c.domain = "geographic"; c.classification = "designed"; c.demo = true;
+            c.frame = "local site frame · metre"; c.transition = "semantic";
+            c.focus[0] = 620; c.focus[1] = -230; c.focus[2] = 2; c.focus[3] = 262; c.focus[4] = 262; c.focus[5] = 25;
+            c.path = { Crumb{ "local-site", c.label } };
+            c.warnings = { "Spatial catalog unavailable: showing the local designed Genesis site" };
+            bj::object man{ { "title", "Genesis site" }, { "resources", bj::array{ bj::object{ { "role", "world_definition" }, { "sha256", wd }, { "cas", "cas:local-site" } } } },
+                            { "camera", bj::object{ { "home", bj::object{ { "yaw", .8 }, { "pitch", -.3 } } } } } };
+            pan[0] = pan[1] = pan[2] = 0;
+            writeContext(c, man, "semantic", {});
+            currentManifest = man;
+            model.ctx = c;
+            startEntity = "local-site";
+            journeyPush(c.label);
+            return true;
+        }
+        catch (const std::exception& e) { toast(std::string("Local site unavailable: ") + e.what()); return false; }
+    }
     bool navigate(const std::string& target, const std::string& capability = {}, bool pushHistory = true, const std::string& repKind = {})
     {
+        if (target == "local-site" || (target.empty() && !localSiteFwd.empty())) return openLocalSite();
         const auto t0 = Clock::now();
         model.navigating = true;
         navStart = Clock::now();
@@ -831,6 +871,7 @@ struct Engine
                         { "focus", bj::object{ { "center", bj::array{ c.focus[0] + pan[0], c.focus[1] + pan[1], c.focus[2] + pan[2] } }, { "extent", bj::array{ c.focus[3], c.focus[4], c.focus[5] } } } },
                         { "transition", reducedMotion ? "none" : transition }, { "live", man.contains("live") }, { "orbit", orbit } };
         if (reducedMotion) ctl["reduced_motion"] = true;
+        ctl["quality"] = quality;
         bj::object cam{ { "yaw", camYaw }, { "pitch", camPitch } };
         if (camDistance > 0) cam["distance_m"] = camDistance;
         ctl["camera"] = cam;
@@ -943,6 +984,7 @@ struct Engine
         bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", ids.at(kind) }, { "kind", kind },
                         { "transition", reducedMotion ? "none" : transition }, { kind, params } };
         if (reducedMotion) ctl["reduced_motion"] = true;
+        ctl["quality"] = quality;
         if (!model.style.empty() && kind != "astronomical") ctl["style"] = model.style;
         if (!writePrivate(fs::path(frames) / "context.json", bj::serialize(ctl))) { toast("context.json write failed"); return; }
         navStart = Clock::now();
@@ -983,6 +1025,19 @@ struct Engine
         model.nativeKind = "abstract";
         model.nativeLabel = fictional ? model.genesis.title + " · civilization (fictional)" : "Civilization relationships (demonstration)";
         journeyPush("Civilization graph");
+    }
+    // Ω-XXII rendering quality profile (presentation only; the renderer reports what it applied)
+    std::string quality = std::getenv("FINALVERSE_STORM_QUALITY") ? std::getenv("FINALVERSE_STORM_QUALITY") : "high";
+    void setQuality(const std::string& q)
+    {
+        if (q != "cinematic" && q != "high" && q != "balanced" && q != "performance") { toast("Unknown quality profile " + q); return; }
+        quality = q;
+        LL_INFOS("FinalverseShell") << "quality " << quality << LL_ENDL;
+        if (model.nativeKind == "scientific") goScientific(model.nativeModel);
+        else if (model.nativeKind == "abstract") goGraph();
+        else if (model.nativeKind == "astronomical") goAstronomical(false);
+        else if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        toast("Rendering quality: " + quality + " — presentation only, geometry and facts unchanged");
     }
     void setStyle(const std::string& st)
     {
@@ -2101,7 +2156,7 @@ struct LLFloaterFinalverseShell::Impl
             {
                 image->getGLTexture()->setSubImage(a.pixels, int(mm.width), int(mm.height), 0, 0, int(mm.width), int(mm.height), true);
                 nativeW = int(mm.width); nativeH = int(mm.height); nativeSeq = mm.sequence;
-                perfPresented++;
+                perfPresented++; stormFrames++;
                 transportMs.push_back(double(a.acquired_ns - mm.produced_ns) / 1e6);
                 displayMs.push_back(double(fvft::now_ns() - mm.produced_ns) / 1e6);
                 if (transportMs.size() > 600) transportMs.pop_front();
@@ -2112,6 +2167,15 @@ struct LLFloaterFinalverseShell::Impl
         return nativeW > 0 && image.notNull();
     }
     double perfT0 = 0;
+    // Ω-XXII experience: first-launch onboarding and the measured presentation rate
+    bool onboarding = false;
+    int fpsFrames = 0, stormFrames = 0;
+    double fpsT0 = 0, fpsShown = 0;
+    static std::string onboardingMarker()
+    {
+        const char* home = std::getenv("HOME");
+        return std::string(home ? home : "/tmp") + "/Library/Application Support/Finalverse/onboarding-complete";
+    }
     Mode mode = Mode::Explore;
     std::vector<Hit> hits;
     std::vector<std::string> focusOrder;
@@ -2186,6 +2250,10 @@ void LLFloaterFinalverseShell::onOpen(const LLSD&)
     m->engine->configure();
     m->engine->thread = std::thread([e = m->engine.get()] { e->run(); });
     m->opened = Clock::now();
+    {
+        const char* ob = std::getenv("FINALVERSE_ONBOARDING");  // 1: always show, 0: never
+        m->onboarding = ob ? std::string(ob) == "1" : !fs::exists(Impl::onboardingMarker());
+    }
     if (const char* sp = std::getenv("FINALVERSE_SHELL_SCRIPT"))
     {
         std::ifstream in(sp);
@@ -2461,7 +2529,7 @@ void LLFloaterFinalverseShell::draw()
                 if (m->image.isNull()) m->image = LLViewerTextureManager::getLocalTexture(raw.get(), false);
                 else m->image->setSubImage(raw.get(), 0, 0, 1280, 720);
                 m->imageFrame = fr->number;
-                m->perfPresented++;
+                m->perfPresented++; m->stormFrames++;
             }
         }
         const float aspect = (float)W / std::max(1, H), imageAspect = (float)fw / fh;
@@ -2545,9 +2613,39 @@ void LLFloaterFinalverseShell::draw()
             else if (state == MS_REPLICA_BACKOFF) { label = "RECONNECTING"; col = T.warn; }
             else { label = "WORLD OFFLINE"; col = T.warn; }
         }
-        std::string detail = v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
+        // Ω-XXII progressive disclosure: revision counters and editions are for Analyze/Develop
+        std::string detail = m->mode == Mode::Explore ? (v->liveConfigured ? std::string("living world") : std::string()) : v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
         if (m->mode == Mode::Develop && v->spatialUp) detail += " · ed " + std::to_string(v->edition);
         const S32 pw = width(label, 0, true) + width(detail, 0) + 54, px = W - 20 - pw;
+        // Ω-XXII quality profile pill: visible, controllable, and honest about what the renderer applied
+        {
+            // Storm's presented frame rate (new renderer frames shown), not the UI redraw rate
+            if (t - m->fpsT0 >= 1.0) { m->fpsShown = m->stormFrames / (t - m->fpsT0); m->stormFrames = 0; m->fpsT0 = t; }
+            static const char* names[] = { "cinematic", "high", "balanced", "performance" };
+            static const char* labels[] = { "Cinematic", "High", "Balanced", "Performance" };
+            int qi = 1;
+            for (int i = 0; i < 4; ++i) if (eng->quality == names[i]) qi = i;
+            uint32_t applied = 0;
+            { std::lock_guard g(eng->nativeMetaM); applied = eng->nativeMeta.reserved; }
+            const bool confirmed = applied == uint32_t(qi + 1);
+            const std::string ql = std::string(labels[qi]) + (confirmed ? "" : " · applying");
+            const std::string qd = m->fpsShown > 0 ? "Storm " + fmt(m->fpsShown, 0) + " fps" : std::string();
+            const S32 qw = width(ql, 0, true) + (qd.empty() ? 0 : width(qd, 0) + 10) + 46, qx = px - 10 - qw;
+            const LLRect qr(qx, top - 6, px - 10, top - 40);
+            panel(qr.mLeft, qr.mTop, qr.mRight, qr.mBottom, 17.f, true);
+            if (m->focused("quality")) focusRing(qr, 16);
+            // a small diamond: filled when the renderer confirmed the profile
+            const F32 dx = (F32)qx + 18, dy = (F32)top - 23;
+            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+            gGL.color4fv((confirmed ? T.accent : T.ink3).mV);
+            gGL.begin(LLRender::TRIANGLES);
+            gGL.vertex2f(dx, dy + 6); gGL.vertex2f(dx - 6, dy); gGL.vertex2f(dx + 6, dy);
+            gGL.vertex2f(dx, dy - 6); gGL.vertex2f(dx + 6, dy); gGL.vertex2f(dx - 6, dy);
+            gGL.end();
+            S32 qa = text(ql, qx + 32, top - 28, T.ink, 0, true);
+            if (!qd.empty()) text(qd, qa + 10, top - 28, T.ink3, 0);
+            m->hit(qr, [eng, qi] { eng->post([eng, qi] { static const char* n[] = { "cinematic", "high", "balanced", "performance" }; eng->setQuality(n[(qi + 1) % 4]); }); }, "quality");
+        }
         panel(px, top - 6, W - 20, top - 40, 17.f, true);
         const float pulse = (state == MS_REPLICA_LIVE && !eng->reducedMotion) ? (float)(.55 + .45 * std::sin(t * 3.2)) : 1.f;
         dot((F32)px + 18, (F32)top - 23, 8 * pulse + 2, alpha(col, .22f));
@@ -2607,7 +2705,7 @@ void LLFloaterFinalverseShell::draw()
         std::string units;
         for (auto& r : c.reps) if (r.id == c.repId) units = r.units;
         const std::string cl = classLabel(c.classification, c.demo);
-        const std::string line1 = c.frame + " · " + units + (c.frames.empty() ? "" : " · " + c.frames.front().accuracy);
+        const std::string line1 = m->mode == Mode::Explore ? std::string(c.demo ? "demonstration content" : "derived from its sources") : c.frame + " · " + units + (c.frames.empty() ? "" : " · " + c.frames.front().accuracy);
         const S32 cw = std::max(width(line1, 0), width(cl, 0, true) + 22) + 28, cx = W - 20 - cw, cy = crumbY - 22;
         panel(cx, cy, W - 20, cy - 46, 12.f);
         dot((F32)cx + 16, (F32)cy - 15, 4, classColour(c.classification, c.demo));
@@ -3375,10 +3473,23 @@ void LLFloaterFinalverseShell::draw()
     else if (v->spatialError.size() && !v->spatialUp)
     {
         const std::string l1 = "Spatial service unreachable", l2 = v->spatialError + " · retrying every 2 s";
+        if (nativeImage || fr)
+        {
+            // Ω-XXII world-first: a world is on screen (native contexts render without the
+            // spatial service), so the notice stays out of its centre, above the ask bar.
+            const std::string n = "Catalog offline · native worlds still available · retrying";
+            const S32 w = width(n, 0) + 40, l = (W - w) / 2;
+            panel(l, 128, l + w, 100, 14.f, true);
+            dot((F32)l + 16, 114.f, 3.5f, T.warn);
+            text(n, l + 26, 109, T.ink2, 0);
+        }
+        else
+        {
         const S32 w = std::max(width(l1, 2, true), width(l2, 0)) + 60, l = (W - w) / 2, tt = H / 2 + 34;
         panel(l, tt, l + w, tt - 70, 18.f, true);
         text(l1, W / 2, tt - 30, T.bad, 2, true, LLFontGL::HCENTER);
         text(clip(l2, w - 40, 0), W / 2, tt - 52, T.ink2, 0, false, LLFontGL::HCENTER);
+        }
     }
     else if (!fr && !c.entity.empty())
     {
@@ -3395,6 +3506,54 @@ void LLFloaterFinalverseShell::draw()
             text(clip(it->first, w - 30, 0), W / 2, y + 10, T.ink, 0, false, LLFontGL::HCENTER);
             y += 38;
         }
+    }
+
+    // ================================================================ Ω-XXII first-launch onboarding
+    if (m->onboarding)
+    {
+        gl_rect_2d(0, H, W, 0, LLColor4(T.bg.mV[0], T.bg.mV[1], T.bg.mV[2], .62f), true);
+        const S32 cw = llmin(W - 80, 1040), ch = 420, cx = (W - cw) / 2, cy = H / 2 + ch / 2;
+        panel(cx, cy, cx + cw, cy - ch, 22.f, true);
+        brandMark((F32)cx + 46, (F32)cy - 50, 1.3f, (float)t);
+        text("Welcome to FINALVERSE", cx + 78, cy - 58, T.ink, 3, true);
+        text("Intelligent worlds you can explore, create, analyse and simulate. Where would you like to begin?", cx + 40, cy - 96, T.ink2, 1);
+        struct Tile { const char* title; const char* line; Icon ic; LLColor4 tint; std::function<void()> go; };
+        auto finish = [this] {
+            m->onboarding = false;
+            std::error_code ec;
+            fs::create_directories(fs::path(Impl::onboardingMarker()).parent_path(), ec);
+            std::ofstream(Impl::onboardingMarker()) << "Ω-XXII onboarding completed\n";
+        };
+        const Tile tiles[] = {
+            { "Explore Earth", "A scientifically placed planet, live from orbit to street", Icon::Compass, T.derived, [eng] { eng->post([eng] { eng->goAstronomical(false); }); } },
+            { "Discover a world", "Lumina: a persistent fictional civilization with its own rules", Icon::Spark, T.violet, [eng] { eng->post([eng] { eng->genesisCreate("Create Lumina, a lantern-lit fictional city on a lake with an Archive, a Council and a Market; no tower may rise above the Archive."); }); } },
+            { "Create a world", "Describe a place; Genesis builds it while you explore", Icon::Plus, T.accent, [this] { m->mode = Mode::Create; } },
+            { "Open a scientific model", "Iron's crystal lattice and its X-ray diffraction", Icon::Cube, T.authentic, [eng] { eng->post([eng] { eng->goScientific("bcc-iron"); }); } },
+            { "Open an engineering model", "A robot's bearing: CAD, ISO 281 life, evidence", Icon::Ruler, T.demo, [eng] { eng->post([eng] { eng->ask("Find the industrial robot and show me its bearing"); }); } },
+        };
+        const S32 n = 5, gap = 14, tw = (cw - 80 - gap * (n - 1)) / n, th = 200, ty = cy - 136;
+        for (int i = 0; i < n; ++i)
+        {
+            const S32 l = cx + 40 + i * (tw + gap), r = l + tw;
+            const LLRect rc(l, ty, r, ty - th);
+            const std::string id = "onboard-" + std::to_string(i);
+            roundRect(rc.mLeft, rc.mTop, rc.mRight, rc.mBottom, 16, alpha(tiles[i].tint, .10f));
+            roundRect(rc.mLeft + 1, rc.mTop - 1, rc.mRight - 1, rc.mBottom + 1, 15, alpha(T.surface, .55f));
+            if (m->focused(id)) focusRing(rc, 16);
+            dot((F32)l + 34, (F32)ty - 38, 18, alpha(tiles[i].tint, .18f));
+            icon(tiles[i].ic, (F32)l + 34, (F32)ty - 38, tiles[i].tint, 1.1f);
+            text(tiles[i].title, l + 18, ty - 84, T.ink, 1, true);
+            wrapped(tiles[i].line, l + 18, ty - 110, tw - 30, T.ink2, 0, 4);
+            text("Start", l + 18, ty - th + 20, tiles[i].tint, 0, true);
+            m->hit(rc, [go = tiles[i].go, finish] { finish(); go(); }, id);
+        }
+        const std::string skip = "Skip — just show me the world";
+        const S32 sw = width(skip, 0) + 24;
+        const LLRect sr(cx + cw - 40 - sw, cy - ch + 44, cx + cw - 40, cy - ch + 16);
+        if (m->focused("onboard-skip")) focusRing(sr, 12);
+        text(skip, sr.mLeft + 12, sr.mBottom + 9, T.ink3, 0);
+        m->hit(sr, finish, "onboard-skip");
+        text("Everything you see is labelled: observed, derived, designed, simulated or fictional.", cx + 40, cy - ch + 26, T.ink3, 0);
     }
 
     // ================================================================ shortcuts help
@@ -3903,7 +4062,13 @@ void LLFloaterFinalverseShell::draw()
             else if (arg == "graph") eng->post([eng] { eng->goGraph(); });
         }
         else if (cmd == "style") eng->post([eng, arg] { eng->setStyle(arg); });
+        else if (cmd == "quality") eng->post([eng, arg] { eng->setQuality(arg); });
+        else if (cmd == "onboarding") { if (arg == "show") m->onboarding = true; else m->onboarding = false; }
         else if (cmd == "genesis") eng->post([eng, arg] { eng->genesisCreate(arg); });
+        // Ω-XXII: Blender landmark refinement and Art Director style direction (typed jobs)
+        else if (cmd == "landmark") eng->post([eng, arg] { eng->genesisRefine(arg, "landmark"); });
+        else if (cmd == "artstyle") eng->post([eng, arg] { std::string st; double el = 7, az = 250; std::istringstream(arg) >> st >> el >> az;
+                                                          eng->genesisRefine("Art direction: " + st, "style:" + st + ":" + fmt(el, 1) + ":" + fmt(az, 1)); });
         else if (cmd == "return") eng->post([eng] { eng->returnBack(); });
         else if (cmd == "campus") eng->post([eng, arg] { double y = .75, p = -.2, d = 480, fx = 620, fy = -230; std::istringstream(arg) >> y >> p >> d >> fx >> fy;
                                                         eng->userCamera = true; eng->camYaw = y; eng->camPitch = p; eng->camDistance = d;
