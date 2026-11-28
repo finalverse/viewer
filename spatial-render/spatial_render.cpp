@@ -459,6 +459,8 @@ int main(int argc, char **argv) {
       return q;
     };
     need(renderer.set_quality(profileFor(qualityName)), renderer.error());
+    // Ω-XXIII: V3 street representations carry ~1.7 M triangles in ~1.4 k PBR surfaces.
+    need(renderer.set_budget(16384, 4000000), renderer.error());
     const uint32_t captureLatency = uint32_t(std::clamp(std::atoi(std::getenv("FINALVERSE_STORM_CAPTURE_LATENCY") ? std::getenv("FINALVERSE_STORM_CAPTURE_LATENCY") : "2"), 0, 2));
     need(renderer.set_capture_latency(captureLatency), renderer.error());
     auto qualityCode = [](const std::string &n) { return n == "cinematic" ? 1u : n == "high" ? 2u : n == "balanced" ? 3u : n == "performance" ? 4u : 0u; };
@@ -494,6 +496,7 @@ int main(int argc, char **argv) {
       save(out / "transport.json", transport.discovery());
     }
     storm::SceneContexts contexts(renderer);
+    contexts.set_light_units(std::getenv("FINALVERSE_STORM_LIGHT_UNITS") ? float(std::atof(std::getenv("FINALVERSE_STORM_LIGHT_UNITS"))) : 1.6f);  // Ω-XXIII: glTF candela -> Storm HDR light units (calibrated on the lantern street)
     // Ω-XX Genesis runtime: worker-thread generation, frame-budgeted uploads, materialisation
     std::string previousControl, previousUpdate, updateHash, sync = "none", lastError;
     storm::genesis::Runtime genesis(renderer);
@@ -840,6 +843,16 @@ int main(int argc, char **argv) {
               // (a fixed curve on the sun elevation, documented; not a metered auto-exposure)
               if (!eng) st.look.exposure_ev += float(std::clamp((12.0 - st.sun_elevation_deg) / 16.0, 0.0, 1.0) * 1.4);
               if (const char *ao = std::getenv("FINALVERSE_STORM_SSAO")) st.look.ambient_occlusion = float(std::clamp(std::atof(ao), 0.0, 1.0));
+              if (!eng) {
+                // Ω-XXIII geographic look: a neutral urban ground beyond the tile (the Ω-XXI olive
+                // planet albedo read as a muddy background) and slightly desaturated shadows.
+                st.look.ground_colour[0] = .072f; st.look.ground_colour[1] = .068f; st.look.ground_colour[2] = .062f;
+                st.look.shadow_desaturate = std::max(st.look.shadow_desaturate, .22f);
+                st.look.aerial_scale = std::min(st.look.aerial_scale, 1.6f);
+                st.look.temperature += .05f;
+                // night presentation: eyes adapt to lantern light (a fixed, documented curve)
+                st.look.exposure_ev += float(std::clamp((-2.0 - st.sun_elevation_deg) / 6.0, 0.0, 1.0) * 2.2);
+              }
               need(renderer.set_presentation(st.look), renderer.error());
               const std::string key = styleName + "|" + std::to_string(st.sun_elevation_deg) + "|" + std::to_string(st.sun_azimuth_deg) + "|" + c.context;
               if (eng) {
@@ -858,6 +871,18 @@ int main(int argc, char **argv) {
                 const double centre[3] = {0, -6371000.0, 0};
                 renderer.set_planet_frame(centre, 6371.0, .001);
                 renderer.apply_atmospheric_lighting(st.key_intensity);
+                // Ω-XXIII day/night presentation: lantern lights and emissive silk/paper fade in as
+                // the sun sets (fully on 4 degrees below the horizon); below -2 degrees a dim cool
+                // moon fill replaces the absent sun. Presentation only, never world state.
+                const double el = st.sun_elevation_deg;
+                const float night = float(std::clamp((4.0 - el) / 8.0, 0.0, 1.0));
+                renderer.set_local_light_scale(night);
+                renderer.set_emissive_scale(night);
+                if (el < -2.0) {
+                  float moon[3];
+                  living::sun_vector(38.0, std::fmod(st.sun_azimuth_deg + 160.0, 360.0), moon);
+                  renderer.set_night_fill(float(std::clamp((-2.0 - el) / 6.0, 0.0, 1.0)), moon);
+                }
                 if (key != lookFor) {
                   const auto e0 = Clock::now();
                   const bool ok = renderer.set_environment_from_atmosphere();
@@ -1085,6 +1110,10 @@ int main(int argc, char **argv) {
           renderer.set_transform(s.id, off, sc);
         }
       }
+      {  // Ω-XXIII: local lights live in the same focus-rebased render space as the surfaces
+        const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
+        renderer.set_local_light_offset(lo);
+      }
       for (size_t b = 0; b < beacons.size(); b++) {
         const Vec p = beaconPositions[b];
         const float off[] = {float((p[0] - origin[0]) * unit - focus[0]), float((p[2] - origin[2]) * unit - focus[2]), float(-((p[1] - origin[1]) * unit - focus[1]))};
@@ -1199,7 +1228,7 @@ int main(int argc, char **argv) {
       }
       frameMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
       if (frameMs.size() > 240) frameMs.pop_front();
-      if (!feed.path.empty() && now - lastStatus > .25) {
+      if ((!feed.path.empty() || haveContext) && now - lastStatus > .25) {  // Ω-XXIII: FWD contexts report too
         lastStatus = now;
         std::vector<double> sorted(frameMs.begin(), frameMs.end());
         std::sort(sorted.begin(), sorted.end());
@@ -1254,6 +1283,22 @@ int main(int argc, char **argv) {
         w.StartObject();
         for (auto &[k, v] : byKind) { w.Key(k.c_str()); w.Int(v); }
         w.EndObject();
+        {  // Ω-XXIII scene-context PBR statistics
+          const auto &cs = contexts.stats();
+          w.Key("context"); w.StartObject();
+          w.Key("surfaces"); w.Uint64(cs.resident_surfaces);
+          w.Key("triangles"); w.Uint64(cs.resident_triangles);
+          w.Key("textured_surfaces"); w.Uint64(cs.textured_surfaces);
+          w.Key("textures"); w.Uint64(cs.resident_textures);
+          w.Key("texture_bytes"); w.Uint64(cs.resident_texture_bytes);
+          w.Key("lights"); w.Uint64(cs.resident_lights);
+          w.Key("load_ms"); w.Double(cs.last_load_ms);
+          w.Key("activation_ms"); w.Double(cs.last_activation_ms);
+          w.Key("texture_upload_ms"); w.Double(cs.last_texture_upload_ms);
+          w.Key("renderer_objects"); w.Uint(renderer.object_count());
+          w.Key("renderer_triangles"); w.Uint64(renderer.triangle_count());
+          w.EndObject();
+        }
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
         try { save(out / "genesis-status.json", {buf.GetString(), buf.GetSize()}); } catch (const std::exception &) {}

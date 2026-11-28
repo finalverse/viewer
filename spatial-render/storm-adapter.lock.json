@@ -2,41 +2,41 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXII local candidate)",
-  "frozen_source_commit": "8e07f4dfbac71daaf8b17c70f18b4594da6ad744",
-  "source_status": "local \u03a9-XXII candidate on feat/omega-xxii-storm-20261126; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXIII local candidate)",
+  "frozen_source_commit": "d6b6ce25720349d22bbd48719baa88a0dad69d66",
+  "source_status": "local \u03a9-XXIII candidate on feat/omega-xxiii-storm-20261129; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "948a91c535508a894115dbfbb7fe5aa14bf5fce916b1e438d36206352a3efaa8"
+      "sha256": "a827a98cc8f5ba20e9d2ca83a9c13562a8ca297179bddd94e000e9e7f159332f"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "c1dab508a88db01a03e53520b221022afb797d423cc30a6c9bbce4c58a3bf920"
+      "sha256": "f4aca15bbf9506a2401273c78ba312e6d707e3ab69aa3918efaf2bcb15cc0346"
     },
     {
       "path": "include/storm/fwd_scene.h",
-      "sha256": "e579825e6b012f44e5c5877ce9e66668df5bd1a76eb3247bc1caef453fb8246e"
+      "sha256": "54cc5424d496c960f7c306484a7832b27541cc8d00f51861079821ea921a5255"
     },
     {
       "path": "world-definition/scene.cpp",
-      "sha256": "5c44dc20a4d85024699c286e44bbe28ea815955528db04b3956b91b78d2691da"
+      "sha256": "a7922299f6b3bd1f13c6abaf4db9059fb5df56bdedf121e813e5bf9e9c4c6a68"
     },
     {
       "path": "include/storm/scene_context.h",
-      "sha256": "2d1522eb42024041e50501e509aa57fe2b1bc4a202097dd1cf3f08157423b6c0"
+      "sha256": "38a358ee758ef69e11a2dd06e4b6518152a502791184459f4d783d09ee8b1506"
     },
     {
       "path": "src/render/scene_context.cpp",
-      "sha256": "a79708a7f58bb54898d10f96c1ac7c27a09e54238c049816bccf297db17fe911"
+      "sha256": "dff643e905de696fa6839c66453df51f4cd3ff5f0f8c221613c83d058add28ea"
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "9b2569ccc663000a97fa367fa2f41f021cd7cc7cac25b02b53510345b903ad10"
+      "sha256": "182a2209d0bac3a04966e3e0c14ec6f89ab1ff0f0d44c41b2c50845a10b1ec5e"
     },
     {
       "path": "world-definition/fwd.lock.json",
-      "sha256": "6b978dbf2237fd65172d25aaea8478a499ff98e8d4bdeea5f89e5dc1f153cf65"
+      "sha256": "d570aa4b90af9f77a22fa1060a3a306867b091d38dd83bbe9c715ac0fcd77b55"
     },
     {
       "path": "media/storm/Metal/StormBloom_ps.metal",
@@ -85,6 +85,14 @@
     {
       "path": "src/render/lod.cpp",
       "sha256": "a22e25c7944da41334f1b0cd8f2539bc840601acdcd4864489701eb270b2cfb6"
+    },
+    {
+      "path": "world-definition/image.cpp",
+      "sha256": "0872e929eb3e7d530324edee6aa51acad9cadf7f772ed3e1b3847cc39df82f89"
+    },
+    {
+      "path": "world-definition/image.h",
+      "sha256": "0702c4647e87a51b8fe49ef78867ae8a7bcb0fcf4599893e9c4a99fcae72339c"
     }
   ],
   "ogre_archives": [
