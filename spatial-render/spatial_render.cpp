@@ -125,6 +125,9 @@ struct Control {
     // Ω-XXIV Cycles-baked irradiance probes (finalverse.reality.lighting-asset/1)
     std::string asset_path, asset_sha;
     double asset_scale = 0;
+    // Ω-XXV Cycles-baked irradiance volume (finalverse.reality.lighting-volume/1)
+    std::string volume_path, volume_sha;
+    double volume_scale = 0;
   } photo;
   Vec center{}, extent{};
   double yaw = .6, pitch = -.45, distance = 0;
@@ -266,7 +269,7 @@ Control control(const std::string &raw) {
   }
   if (d.HasMember("photometry")) {
     const auto &p = d["photometry"];
-    keys(p, {"exposure_ev", "sun_radiance", "per_candela", "emissive_scale"}, {"ev100", "pre_exposure", "moon_irradiance", "night_sky_irradiance", "moon_dir", "look", "sky_scale_clamped", "calibration", "lighting_asset"});
+    keys(p, {"exposure_ev", "sun_radiance", "per_candela", "emissive_scale"}, {"ev100", "pre_exposure", "moon_irradiance", "night_sky_irradiance", "moon_dir", "look", "sky_scale_clamped", "calibration", "lighting_asset", "lighting_volume"});
     c.photo.on = true;
     c.photo.exposure_ev = number(p["exposure_ev"], -10, 10);
     c.photo.sun_radiance = number(p["sun_radiance"], 1e-3, 200);
@@ -288,6 +291,15 @@ Control control(const std::string &raw) {
       c.photo.asset_sha = text(la["sha256"]);
       require(hex(c.photo.asset_sha, 64), "lighting asset digest");
       c.photo.asset_scale = number(la["scale"], 0, 10);
+    }
+    if (p.HasMember("lighting_volume")) {
+      const auto &lv = p["lighting_volume"];
+      keys(lv, {"path", "sha256", "scale"});
+      c.photo.volume_path = text(lv["path"], 1024);
+      require(fs::path(c.photo.volume_path).is_absolute(), "absolute lighting volume path");
+      c.photo.volume_sha = text(lv["sha256"]);
+      require(hex(c.photo.volume_sha, 64), "lighting volume digest");
+      c.photo.volume_scale = number(lv["scale"], 0, 10);
     }
   }
   if (d.HasMember("genesis")) {
@@ -785,6 +797,47 @@ int main(int argc, char **argv) {
     struct Probe { double x, y; float up[3], low[3]; };
     std::vector<Probe> probes;
     std::string probeKey, probeState = "none";
+    // Ω-XXV Cycles-baked irradiance volume: header JSON (digest-pinned) + float32 data (digest-pinned)
+    std::string volumeKey, volumeState = "none";
+    auto loadVolume = [&](const Control &c) {
+      const std::string key = c.photo.volume_path + "|" + c.photo.volume_sha + "|" + std::to_string(c.photo.volume_scale) + "|" + std::to_string(c.sunElevation);
+      if (key == volumeKey) return;
+      volumeKey = key;
+      if (!c.photo.on || c.photo.volume_path.empty()) {
+        if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
+        volumeState = "none";
+        return;
+      }
+      try {
+        const auto raw = read(c.photo.volume_path, 1u << 20);
+        living::require(sha(raw) == c.photo.volume_sha, "lighting volume digest");
+        auto d = living::parse(raw);
+        living::require(living::text(d["schema"]) == "finalverse.reality.lighting-volume/1", "lighting volume schema");
+        const auto &g = d["grid"];
+        float corner[3], cell[3];
+        for (int k = 0; k < 3; k++) { corner[k] = float(g["corner_render"][k].GetDouble()); cell[k] = float(g["cell"][k].GetDouble()); }
+        const uint32_t nx = g["dims"][0].GetUint(), ny = g["dims"][1].GetUint(), nz = g["dims"][2].GetUint();
+        living::require(nx <= 512 && ny <= 64 && nz <= 512, "lighting volume dims");
+        const auto &env = d["environment"]["sun"];
+        const double tol = d["validity"]["sun_tolerance_deg"].GetDouble();
+        living::require(std::abs(env["elevation_deg"].GetDouble() - c.sunElevation) <= tol && std::abs(std::remainder(env["azimuth_deg"].GetDouble() - c.sunAzimuth, 360.0)) <= tol,
+                        "stale lighting volume: sun moved");
+        const std::string dpath = living::text(d["data"]["path"], 1024), dsha = living::text(d["data"]["sha256"]);
+        living::require(fs::path(dpath).is_absolute(), "absolute volume data path");
+        const size_t n = size_t(nx) * ny * nz * 18;
+        const auto bytes = read(dpath, n * 4 + 16);
+        living::require(sha(bytes) == dsha && bytes.size() == n * 4, "volume data digest/size");
+        std::vector<float> data(n);
+        std::memcpy(data.data(), bytes.data(), n * 4);
+        if (!renderer.set_irradiance_volume(corner, cell, nx, ny, nz, data.data(), float(c.photo.volume_scale))) throw std::runtime_error(renderer.error());
+        volumeState = "active (" + std::to_string(nx) + "x" + std::to_string(ny) + "x" + std::to_string(nz) + " ambient cubes)";
+      } catch (const std::exception &e) {
+        if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
+        volumeState = std::string("refused: ") + e.what();
+        refusals++;
+        lastError = volumeState;
+      }
+    };
     auto loadProbes = [&](const Control &c) {
       const std::string key = c.photo.asset_path + "|" + c.photo.asset_sha + "|" + std::to_string(c.photo.asset_scale) + "|" + c.definition + "|" + std::to_string(c.sunElevation);
       if (key == probeKey) return;
@@ -1166,6 +1219,7 @@ int main(int argc, char **argv) {
               }
               lookFor = key;
               loadProbes(c);
+              loadVolume(c);
             }
             if (fidelity && preset != environmentFor && !(cinematic && contexts.info(c.context)->axes != "x,y,z")) {
               const auto e0 = Clock::now();
@@ -1515,6 +1569,7 @@ int main(int argc, char **argv) {
       {  // Ω-XXIII: local lights live in the same focus-rebased render space as the surfaces
         const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
         renderer.set_local_light_offset(lo);
+        renderer.set_irradiance_volume_offset(lo);   // Ω-XXV: so does the irradiance volume
       }
       if (!probes.empty()) {  // Ω-XXIV: inverse-distance blend of the 4 nearest baked probes at the focus
         std::vector<std::pair<double, size_t>> best;
@@ -1703,6 +1758,7 @@ int main(int argc, char **argv) {
         w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
         w.Key("blend"); w.Double(refineBlend);
         str(w, "baked_lighting", probeState);
+        str(w, "lighting_volume", volumeState);
         w.Key("yielding_gpu"); w.Bool(yieldGpu);
         w.Key("yielded_frames"); w.Uint64(yieldedFrames);
         w.Key("idle_wakeups_on_input"); w.Uint64(idleWakeups);
@@ -1856,6 +1912,7 @@ int main(int argc, char **argv) {
         w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
         w.Key("blend"); w.Double(refineBlend);
         str(w, "baked_lighting", probeState);
+        str(w, "lighting_volume", volumeState);
         w.Key("yielding_gpu"); w.Bool(yieldGpu);
         w.Key("yielded_frames"); w.Uint64(yieldedFrames);
         w.Key("idle_wakeups_on_input"); w.Uint64(idleWakeups);

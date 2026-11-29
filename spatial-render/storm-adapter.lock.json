@@ -3,16 +3,16 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXV local candidate: \u03a9-XXIV photometry + streamed overlays)",
-  "frozen_source_commit": "f24973196e264cf3407519eae6779c19681a6c37",
+  "frozen_source_commit": "e3e405fad0666c13946e1a80999fb8f953865168",
   "source_status": "local \u03a9-XXV candidate on feat/omega-xxv-storm-20261130; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "ac5fd83c84c44e0c6a63dffe98a94202710bd94bbe76e3b91a37399915e5fc25"
+      "sha256": "c8c9bef53b217cf34a7af287dccb67fb970a6896151c0ae13a8d053205ae32e5"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "c08882f6d8af05a36c62b23a173e31df75825a841e7f409edb6ddb76e43ab888"
+      "sha256": "b7e9597b476ff15879fa78b2e723e2b5102e30045c46e078e113e9b1e8dcc130"
     },
     {
       "path": "include/storm/fwd_scene.h",
