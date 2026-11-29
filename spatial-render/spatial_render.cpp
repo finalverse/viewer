@@ -467,7 +467,7 @@ std::vector<std::array<double, 2>> polyline(const rapidjson::Value &v, size_t ma
 // `replaces` keeps the replaced overlays visible until it is fully resident, then swaps them out
 // in the same frame (no holes, e.g. massing -> procedural, or one building's new representation).
 struct CellStream {
-  struct Want { std::string id, fwd, cas; std::vector<std::string> replaces; size_t order = 0; };
+  struct Want { std::string id, fwd, cas, group; std::vector<std::string> replaces; size_t order = 0; };
   struct Ready { Want want; storm::FwdScene scene; std::string error; double load_ms = 0; };
   std::string raw;
   uint64_t revision = 0;
@@ -476,7 +476,9 @@ struct CellStream {
   std::condition_variable cv;
   std::deque<Want> queue;
   std::deque<Ready> ready;
-  std::set<std::string> loading, uploading, evict;
+  std::set<std::string> loading, uploading, evict, hidden;
+  uint64_t groupSwaps = 0;
+  std::map<std::string, double> groupSwapMs;
   std::map<std::string, std::chrono::steady_clock::time_point> requested;
   std::map<std::string, double> requestToResidentMs, loadMs;
   uint64_t loads = 0, refused = 0, removed = 0, swaps = 0, cancelled = 0, budgetFrames = 0;
@@ -1377,7 +1379,7 @@ int main(int argc, char **argv) {
             size_t order = 0;
             living::require(d["cells"].IsArray() && d["cells"].Size() <= 512, "cells array");
             for (auto &c : d["cells"].GetArray()) {
-              living::keys(c, {"id", "fwd", "cas"}, {"replaces", "maturity", "priority"});
+              living::keys(c, {"id", "fwd", "cas"}, {"replaces", "maturity", "priority", "group", "entity"});
               CellStream::Want w;
               w.id = living::text(c["id"], 120);
               w.fwd = living::text(c["fwd"], 1024);
@@ -1387,13 +1389,16 @@ int main(int argc, char **argv) {
                 living::require(c["replaces"].IsArray() && c["replaces"].Size() <= 64, "replaces");
                 for (auto &r : c["replaces"].GetArray()) w.replaces.push_back(living::text(r, 120));
               }
+              if (c.HasMember("group")) w.group = living::text(c["group"], 120);
               w.order = order++;
               next[w.id] = w;
             }
             // what the replacements still need on screen until they are resident
             std::set<std::string> placeholders;
             for (auto &[id, w] : next)
-              if (!contexts.overlay_resident(id))
+              if (!contexts.overlay_resident(id) || cells.hidden.count(id) || (!w.group.empty() && [&] {
+                    for (auto &[oid, ow] : next) if (ow.group == w.group && (!contexts.overlay_resident(oid) || cells.hidden.count(oid))) return true;
+                    return false; }()))
                 for (auto &r : w.replaces) placeholders.insert(r);
             std::lock_guard<std::mutex> lk(cells.m);
             for (auto it = cells.queue.begin(); it != cells.queue.end();)
@@ -1442,15 +1447,35 @@ int main(int argc, char **argv) {
           if (contexts.overlay_step(id, left, err)) {
             cells.uploading.erase(id);
             if (cells.requested.count(id)) cells.requestToResidentMs[id] = std::chrono::duration<double, std::milli>(Clock::now() - cells.requested[id]).count();
-            if (auto w = cells.want.find(id); w != cells.want.end())
-              for (auto &r : w->second.replaces)
-                if (contexts.overlay_started(r)) { contexts.overlay_remove(r); cells.uploading.erase(r); cells.swaps++; }
+            // Ω-XXV atomic group swap (per-entity replacement = the cell without the entity + the
+            // entity's new representation): members stay hidden until every member is resident,
+            // then all replaced overlays leave and the members appear in the same frame
+            std::vector<std::string> members{id};
+            bool complete = true;
+            if (auto w = cells.want.find(id); w != cells.want.end() && !w->second.group.empty()) {
+              members.clear();
+              for (auto &[wid, ww] : cells.want)
+                if (ww.group == w->second.group) {
+                  members.push_back(wid);
+                  if (!contexts.overlay_resident(wid)) complete = false;
+                }
+              if (!complete) cells.hidden.insert(id);
+            }
+            if (complete) {
+              for (auto &mid : members) {
+                cells.hidden.erase(mid);
+                if (auto w = cells.want.find(mid); w != cells.want.end())
+                  for (auto &r : w->second.replaces)
+                    if (contexts.overlay_started(r)) { contexts.overlay_remove(r); cells.uploading.erase(r); cells.hidden.erase(r); cells.swaps++; }
+              }
+              if (members.size() > 1) { cells.groupSwaps++; if (cells.requested.count(id)) cells.groupSwapMs[cells.want[id].group] = cells.requestToResidentMs[id]; }
+            }
             // an overlay that is neither wanted nor a placeholder any more goes now
             for (auto &other : contexts.overlays()) {
               if (cells.want.count(other)) continue;
               bool needed = false;
               for (auto &[wid, ww] : cells.want)
-                if (!contexts.overlay_resident(wid) && std::find(ww.replaces.begin(), ww.replaces.end(), other) != ww.replaces.end()) needed = true;
+                if ((!contexts.overlay_resident(wid) || cells.hidden.count(wid)) && std::find(ww.replaces.begin(), ww.replaces.end(), other) != ww.replaces.end()) needed = true;
               if (!needed) cells.evict.insert(other);
             }
           } else if (!err.empty()) { cells.uploading.erase(id); cells.refused++; cells.lastError = id + ": " + err; }
@@ -1483,7 +1508,9 @@ int main(int argc, char **argv) {
       {  // Ω-XXV: streamed cells share the context's frame and its focus rebasing
         const float off[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
         const float one[] = {1.f, 1.f, 1.f};
-        contexts.for_each_overlay_surface([&](storm::ContextSurface &s) { renderer.set_transform(s.id, off, one); });
+        const float tiny[] = {1e-6f, 1e-6f, 1e-6f};
+        if (cells.hidden.empty()) contexts.for_each_overlay_surface([&](storm::ContextSurface &s) { renderer.set_transform(s.id, off, one); });
+        else contexts.for_each_overlay_surface_id([&](const std::string &oid, storm::ContextSurface &s) { renderer.set_transform(s.id, off, cells.hidden.count(oid) ? tiny : one); });
       }
       {  // Ω-XXIII: local lights live in the same focus-rebased render space as the surfaces
         const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
@@ -1715,6 +1742,11 @@ int main(int argc, char **argv) {
           cw.Key("loads"); cw.Uint64(cells.loads);
           cw.Key("removed"); cw.Uint64(cells.removed);
           cw.Key("swaps"); cw.Uint64(cells.swaps);
+          cw.Key("group_swaps"); cw.Uint64(cells.groupSwaps);
+          cw.Key("hidden_until_group"); cw.Uint64(cells.hidden.size());
+          cw.Key("group_swap_ms"); cw.StartObject();
+          for (auto &[g, v] : cells.groupSwapMs) { cw.Key(g.c_str()); cw.Double(v); }
+          cw.EndObject();
           cw.Key("cancelled"); cw.Uint64(cells.cancelled);
           cw.Key("refused"); cw.Uint64(cells.refused);
           cw.Key("budget_ms"); cw.Double(cells.budgetMs);
