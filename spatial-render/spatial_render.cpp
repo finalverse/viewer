@@ -87,6 +87,7 @@ struct Refinement {
   uint64_t sequence = 0;
   std::string definition, engine, request, sha;
   int pass = -1, samples = 0;
+  bool accumulated = false;  // Ω-XXV: samples merged into one estimate (not an independent pass)
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> rgb;
   std::chrono::steady_clock::time_point arrived{};
@@ -531,8 +532,19 @@ int main(int argc, char **argv) {
     // Ω-XXIV resource-aware scheduling: while the camera is settled and a refinement backend is
     // rendering this exact view on the same GPU, Storm presents at 15 fps instead of 60 (the
     // frames are identical); full rate resumes on the first frame after any control change.
+    // Ω-XXV: the idle is interruptible. Ω-XXIV slept a whole 66.7 ms period, so the first frame
+    // after the user touched the camera could start up to 66 ms late (input latency, not GPU
+    // contention, was the cost of the 15 fps idle). Now the sleep polls the control file every
+    // 2 ms and the frame loop restarts at once when it changes.
     bool yieldGpu = false;
-    uint64_t yieldedFrames = 0;
+    uint64_t yieldedFrames = 0, idleWakeups = 0;
+    auto lastControlChange = std::chrono::steady_clock::now();
+    uint64_t controlStampRead = 0;
+    auto controlStamp = [&]() -> uint64_t {
+      struct stat st{};
+      if (::stat((out / "context.json").c_str(), &st) != 0) return 0;
+      return uint64_t(st.st_mtimespec.tv_sec) * 1000000000ull + uint64_t(st.st_mtimespec.tv_nsec) + (uint64_t(st.st_size) << 1);
+    };
     auto pace = [&]() {
       if (uncapped) return;
       const auto period = std::chrono::nanoseconds(yieldGpu ? 66666667 : 16666667);
@@ -540,7 +552,13 @@ int main(int argc, char **argv) {
       nextFrame += period;
       const auto now = std::chrono::steady_clock::now();
       if (now > nextFrame + period) nextFrame = now;  // fell behind: resynchronise, never burst
-      std::this_thread::sleep_until(nextFrame);
+      if (!yieldGpu) { std::this_thread::sleep_until(nextFrame); return; }
+      // compare with the control file as it was when this frame read it: a control written
+      // during the frame (before the sleep began) also ends the idle at once
+      while (std::chrono::steady_clock::now() < nextFrame) {
+        if (controlStamp() != controlStampRead) { idleWakeups++; nextFrame = std::chrono::steady_clock::now(); break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
     };
     if (hidden) {
       int n = 0;
@@ -743,7 +761,7 @@ int main(int argc, char **argv) {
       refine.raw = raw;
       auto d = living::parse(raw);
       living::require(living::text(d["schema"]) == "finalverse.storm-refinement/1", "refinement schema");
-      living::keys(d, {"schema", "control_sequence", "definition_sha256", "image", "sha256", "engine", "pass", "samples"}, {"request"});
+      living::keys(d, {"schema", "control_sequence", "definition_sha256", "image", "sha256", "engine", "pass", "samples"}, {"request", "progressive", "compat"});
       Refinement r;
       r.raw = raw;
       r.sequence = living::integer(d["control_sequence"]);
@@ -753,6 +771,7 @@ int main(int argc, char **argv) {
       r.pass = int(living::integer(d["pass"]));
       r.samples = int(living::integer(d["samples"]));
       if (d.HasMember("request")) r.request = living::text(d["request"], 128);
+      if (d.HasMember("progressive")) r.accumulated = living::text(d["progressive"], 32) == "accumulated";
       const std::string img = living::text(d["image"], 1024);
       living::require(fs::path(img).is_absolute(), "absolute refinement image");
       const std::string bytes = read(img, size_t(fvft::kMaxWidth) * fvft::kMaxHeight * 3 + 64);
@@ -781,9 +800,11 @@ int main(int argc, char **argv) {
       // ---------------------------------------------------------- control
       try {
         if (fs::exists(out / "context.json")) {
+          controlStampRead = controlStamp();
           auto raw = read(out / "context.json", 65536, true);
           if (raw != previousControl) {
             previousControl = raw;
+            lastControlChange = Clock::now();
             yieldGpu = false;
             Control c = control(raw);
             // Ω-XXII: the Viewer's quality selector (presentation only)
@@ -1385,7 +1406,20 @@ int main(int argc, char **argv) {
             else refine.valid = false;
           } catch (const std::exception &e) { refine.valid = false; refusals++; lastError = std::string("refinement refused: ") + e.what(); }
           const bool settledNow = (tag.flags & uint32_t(fvft::SETTLED)) && !active.live && !interpolating;
-          yieldGpu = settledNow && fs::exists(out / "refining.json");
+          // Ω-XXV: idle only for the view a backend is actually refining. Ω-XXIV keyed the idle on
+          // the *captured* frame's settled tag, which lags the current control by the readback
+          // pipeline (2 frames): after a camera move Storm kept idling for two 66 ms periods
+          // (measured: 183 ms from control write to the first new frame). Now the idle needs the
+          // current control unchanged for 250 ms and refining.json naming this control sequence.
+          yieldGpu = false;
+          if (!interpolating && !active.live && std::chrono::duration<double>(Clock::now() - lastControlChange).count() > .25) {
+            try {
+              if (fs::exists(out / "refining.json")) {
+                auto rd = living::parse(read(out / "refining.json", 4096, true));
+                yieldGpu = rd.HasMember("control_sequence") && rd["control_sequence"].IsUint64() && rd["control_sequence"].GetUint64() == active.sequence;
+              }
+            } catch (const std::exception &) { yieldGpu = false; }
+          }
           const bool compatible = refine.valid && refine.sequence == tag.sequence && refine.definition == active.definition && refine.w == fw && refine.h == fh;
           if (compatible && settledNow) {
             // ramp in over 180 ms from the first compatible frame; later passes replace in place
@@ -1403,7 +1437,10 @@ int main(int argc, char **argv) {
             }
             refine.presented++;
             presentationNow = refine.engine + "-refined";
-            fvft::copy_text(m.backend, sizeof m.backend, (refine.engine == "cycles" ? std::string("Cycles pass ") : std::string("Eevee pass ")) + std::to_string(refine.pass) + " " + std::to_string(refine.samples) + "spp over OGRE Metal");
+            if (refine.accumulated)  // Ω-XXV: "Cycles acc 64spp" = 64 samples merged into this image
+              fvft::copy_text(m.backend, sizeof m.backend, std::string(refine.engine == "cycles" ? "Cycles acc " : "Eevee acc ") + std::to_string(refine.samples) + "spp");
+            else
+              fvft::copy_text(m.backend, sizeof m.backend, (refine.engine == "cycles" ? std::string("Cycles pass ") : std::string("Eevee pass ")) + std::to_string(refine.pass) + " " + std::to_string(refine.samples) + "spp over OGRE Metal");
           } else {
             if (refineBlend > 0 && refine.valid) refine.dropped++;
             refineBlend = 0.0;
@@ -1463,12 +1500,15 @@ int main(int argc, char **argv) {
         w.Key("refinement_pass"); w.Int(refine.pass);
         w.Key("refinement_samples"); w.Int(refine.samples);
         str(w, "refinement_request", refine.request);
+        w.Key("refinement_accumulated"); w.Bool(refine.accumulated);
         w.Key("refined_frames_presented"); w.Uint64(refine.presented);
         w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
         w.Key("blend"); w.Double(refineBlend);
         str(w, "baked_lighting", probeState);
         w.Key("yielding_gpu"); w.Bool(yieldGpu);
         w.Key("yielded_frames"); w.Uint64(yieldedFrames);
+        w.Key("idle_wakeups_on_input"); w.Uint64(idleWakeups);
+        str(w, "idle_reason", yieldGpu ? "still view while a refinement backend renders it (frames identical)" : "");
         w.EndObject();
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
@@ -1558,12 +1598,14 @@ int main(int argc, char **argv) {
         w.Key("refinement_pass"); w.Int(refine.pass);
         w.Key("refinement_samples"); w.Int(refine.samples);
         str(w, "refinement_request", refine.request);
+        w.Key("refinement_accumulated"); w.Bool(refine.accumulated);
         w.Key("refined_frames_presented"); w.Uint64(refine.presented);
         w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
         w.Key("blend"); w.Double(refineBlend);
         str(w, "baked_lighting", probeState);
         w.Key("yielding_gpu"); w.Bool(yieldGpu);
         w.Key("yielded_frames"); w.Uint64(yieldedFrames);
+        w.Key("idle_wakeups_on_input"); w.Uint64(idleWakeups);
         w.EndObject();
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
