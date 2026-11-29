@@ -909,6 +909,14 @@ struct Engine
         // Ω-XX: visual style (presentation only) and the Genesis world growing on this context
         if (!model.style.empty()) ctl["style"] = model.style;
         if (model.sunSet) ctl["sun"] = bj::object{ { "elevation_deg", model.sunElevation }, { "azimuth_deg", model.sunAzimuth } };
+        if (renderEngine != "storm")
+        {
+            // Ω-XXIV: Storm and the refinement backends share one photometric contract
+            // the "Day" preset when no sun was chosen (the model default 0/0 would be a sunset)
+            const double el = model.sunSet ? model.sunElevation : 38.0, az = model.sunSet ? model.sunAzimuth : 215.0;
+            if (!model.sunSet) ctl["sun"] = bj::object{ { "elevation_deg", el }, { "azimuth_deg", az } };
+            ctl["photometry"] = photometryFor(el, az);
+        }
         if (!genesisWorld.empty() && c.scene == genesisScene) ctl["genesis"] = bj::object{ { "stream", genesisStream }, { "world", genesisWorld } };
         // Ω-XXII: street-level index, picked-building marker and the district's refinement overlay
         currentWd = wd;
@@ -1031,7 +1039,7 @@ struct Engine
     {
         reprLevel = level;
         model.reprLevel = level;
-        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
         publish();
     }
     void setTimeOfDay(const std::string& tod)
@@ -1043,7 +1051,7 @@ struct Engine
         else if (tod == "night") { model.style = "cinematic"; model.sunElevation = -12; model.sunAzimuth = 280; }
         else { model.timeOfDay = "day"; model.style = "cinematic"; model.sunElevation = 38; model.sunAzimuth = 215; }
         toast(tod == "golden" ? "Golden hour" : tod == "night" ? "Night · lanterns lit" : "Daylight");
-        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
         publish();
     }
     double eyeHeight = 1.65, bodyRadius = .35;
@@ -1135,7 +1143,7 @@ struct Engine
         }
         else { camPitch = -.35; camDistance = 160; pan[2] = 0; model.walkNote.clear(); }
         LL_INFOS("FinalverseShell") << "walk " << (walking ? "on" : "off") << LL_ENDL;
-        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
     }
     void walkStep(double forward, double strafe)
     {
@@ -1155,14 +1163,14 @@ struct Engine
         pan[0] = x - model.ctx.focus[0]; pan[1] = y - model.ctx.focus[1];
         model.walkNote = slid ? "Sliding along a building" : "Walking · W/S move · A/D strafe · Q/E or ←/→ turn · G to stop";
         LL_INFOS("FinalverseShell") << "walk step x=" << fmt(x, 2) << " y=" << fmt(y, 2) << (slid ? " slid" : "") << LL_ENDL;
-        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
         nearbyRefinement(x, y);
     }
     void walkTurn(double d)
     {
         if (!walking) return;
         camYaw += d;
-        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
     }
     // Ray through normalised device coordinates of the Storm frame (the same orbit camera and
     // 45 degree vertical field of view the renderer uses).
@@ -1191,7 +1199,7 @@ struct Engine
             for (auto& g : geo)
                 if (x >= g.minx && x <= g.maxx && y >= g.miny && y <= g.maxy && z <= g.eave + .5 && insideRing(g.ring, x, y)) { hit = &g; hx = x; hy = y; hz = z; break; }
         }
-        if (!hit) { pickedId.clear(); model.geoPick = Model::GeoPick{}; toast("No mapped building under the pointer"); try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {} return; }
+        if (!hit) { pickedId.clear(); model.geoPick = Model::GeoPick{}; toast("No mapped building under the pointer"); try { writeContext(model.ctx, currentManifest, "none", {}); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; } return; }
         pickedId = hit->id;
         pickedPos[0] = hit->cx; pickedPos[1] = hit->cy; pickedPos[2] = .3;
         pickedRadius = std::max(2.0, .5 * std::hypot(hit->maxx - hit->minx, hit->maxy - hit->miny));
@@ -1212,7 +1220,7 @@ struct Engine
             }
         model.geoPick = gp;
         LL_INFOS("FinalverseShell") << "pick building id=" << hit->id << " hit=(" << fmt(hx, 1) << "," << fmt(hy, 1) << "," << fmt(hz, 1) << ") eave=" << fmt(hit->eave, 1) << LL_ENDL;
-        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+        try { writeContext(model.ctx, currentManifest, "none", {}); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
     }
     // Automatic nearby refinement: while walking, the nearest mapped building within 20 m is
     // offered to the GeoGenesis worker (Blender, bounded, one at a time); its validated variant
@@ -1264,7 +1272,7 @@ struct Engine
         const double wx = -dx * k * rx + dy * k * ux, wy = dy * k * uy, wz = -dx * k * rz + dy * k * uz;
         pan[0] += wx; pan[1] += -wz; pan[2] += wy;  // render (x, up, -north) -> declared (x, north, up)
         frameSelection = false;
-        try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
     }
     void frameSelected()
     {
@@ -1279,7 +1287,7 @@ struct Engine
     {
         presentation = p;
         model.presentation = p;
-        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
     }
     // ------------------------------------------------------------------ Ω-XX universal contexts
     // Native contexts are built by the renderer from identified models (no FWD): astronomical
@@ -1352,16 +1360,81 @@ struct Engine
         if (model.nativeKind == "scientific") goScientific(model.nativeModel);
         else if (model.nativeKind == "abstract") goGraph();
         else if (model.nativeKind == "astronomical") goAstronomical(false);
-        else if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        else if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
         toast("Rendering quality: " + quality + " — presentation only, geometry and facts unchanged");
     }
+    // ---------------------------------------------------------------- Ω-XXIV Reality Engine
+    // Render engine selection: Storm (interactive only), Eevee / Cycles (refined by the Render
+    // Director when the camera settles), Auto (adaptive hybrid). Any engine other than Storm
+    // switches Storm to the shared physical photometry (Universal Scene Fabric), so Storm frames
+    // and Cycles/Eevee refinements use the same light units and exposure.
+    std::string renderEngine = std::getenv("FINALVERSE_RENDER_ENGINE") ? std::getenv("FINALVERSE_RENDER_ENGINE") : "storm";
+    double atmosphereCalEv = std::getenv("FINALVERSE_STORM_ATMOSPHERE_CAL") ? std::atof(std::getenv("FINALVERSE_STORM_ATMOSPHERE_CAL")) : 0.0;
+    std::string lightingIndex = std::getenv("FINALVERSE_LIGHTING_INDEX") ? std::getenv("FINALVERSE_LIGHTING_INDEX") : "";
+    std::string directorQuality() const
+    {
+        return quality == "cinematic" ? "cinematic" : quality == "performance" ? "performance" : quality == "ultra" ? "ultra" : "balanced";
+    }
+    void writeRenderMode()
+    {
+        if (!privateDir(frames)) return;
+        bj::object m{ { "schema", "finalverse.render-mode/1" }, { "engine", renderEngine }, { "quality", directorQuality() } };
+        writePrivate(fs::path(frames) / "render-mode.json", bj::serialize(m));
+    }
+    bj::object photometryFor(double el, double az) const
+    {
+        // fabric.py storm_photometry/to_storm (same constants; RenderLab 2.0 calibration)
+        const double u = (20.0 / M_PI) / 128000.0;
+        const double ev100 = el > 10 ? 12.0 : el > -2 ? 10.5 : -2.0;  // RenderLab 2.0 Cycles meter medians (day / golden / night street)
+        const double H = 1.0 / (1.2 * std::exp2(ev100));
+        double ev = std::log2(H / u), pre = 1.0;
+        if (ev > 10.0) { pre = std::exp2(ev - 10.0); ev = 10.0; }
+        const double sr = std::min(200.0, 20.0 * pre * std::exp2(atmosphereCalEv));
+        const bool night = el < -2;
+        bj::object ph{ { "ev100", ev100 }, { "exposure_ev", ev }, { "pre_exposure", pre }, { "sun_radiance", sr }, { "per_candela", u * pre },
+                       { "emissive_scale", u * pre * 25.0 }, { "moon_irradiance", night ? 0.12 * u * pre : 0.0 }, { "night_sky_irradiance", night ? 0.03 * u * pre : 0.0 },
+                       { "moon_dir", bj::array{ 38.0, std::fmod(az + 160.0, 360.0) } }, { "look", "neutral" } };
+        // Cycles-baked irradiance probes for this sun, when a lighting index is configured
+        if (!lightingIndex.empty()) try {
+            std::ifstream f(lightingIndex);
+            std::stringstream ss; ss << f.rdbuf();
+            const bj::value idx = bj::parse(ss.str());
+            for (auto& a : idx.at("assets").as_array()) {
+                const auto& sun = a.at("sun").as_array();
+                if (std::abs(sun[0].to_number<double>() - el) < .5 && std::abs(sun[1].to_number<double>() - az) < .5)
+                    ph["lighting_asset"] = bj::object{ { "path", a.at("path") }, { "sha256", a.at("sha256") }, { "scale", u * pre * (el > 0 ? std::exp2(atmosphereCalEv) : 1.0) } };
+            }
+        } catch (...) {}
+        return ph;
+    }
+    void setEngine(const std::string& e)
+    {
+        if (e != "auto" && e != "storm" && e != "eevee" && e != "cycles") { toast("Unknown render engine " + e); return; }
+        renderEngine = e;
+        writeRenderMode();
+        if (!model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
+        static const std::map<std::string, std::string> say = { { "auto", "Auto — Storm while you move, Cycles refines when you stop" },
+                                                                { "storm", "Storm — interactive rendering only" },
+                                                                { "eevee", "Eevee — artistic preview when the view settles" },
+                                                                { "cycles", "Cycles — path-traced refinement when the view settles" } };
+        toast("Render engine: " + say.at(e));
+        LL_INFOS("FinalverseShell") << "render engine " << e << LL_ENDL;
+    }
+    void requestComparison()
+    {
+        if (!privateDir(frames)) return;
+        bj::object m{ { "schema", "finalverse.render-mode/1" }, { "engine", renderEngine }, { "quality", directorQuality() }, { "compare", ++compareSeq } };
+        writePrivate(fs::path(frames) / "render-mode.json", bj::serialize(m));
+        toast("Same-camera comparison: Storm, Eevee and Cycles of this exact view (hold still)");
+    }
+    uint64_t compareSeq = 0;
     void setStyle(const std::string& st)
     {
         model.style = st == "default" ? std::string() : st;
         LL_INFOS("FinalverseShell") << "style " << (model.style.empty() ? "default" : model.style) << LL_ENDL;
         if (model.nativeKind == "scientific") goScientific(model.nativeModel);
         else if (model.nativeKind == "abstract") goGraph();
-        else if (model.nativeKind.empty() && !model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (...) {}
+        else if (model.nativeKind.empty() && !model.ctx.scene.empty()) try { writeContext(model.ctx, currentManifest, "none", selectionAssets()); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
         toast("Style: " + (model.style.empty() ? std::string("cinematic (default)") : model.style) + " — presentation only");
     }
     void returnBack()
@@ -1490,7 +1563,7 @@ struct Engine
                     {
                         genesisWorld = w;
                         g.world = w;
-                        if (model.nativeKind.empty() && model.ctx.scene == genesisScene) try { writeContext(model.ctx, currentManifest, "none", {}); } catch (...) {}
+                        if (model.nativeKind.empty() && model.ctx.scene == genesisScene) try { writeContext(model.ctx, currentManifest, "none", {}); } catch (const std::exception& e) { LL_WARNS("FinalverseShell") << "writeContext failed: " << e.what() << LL_ENDL; } catch (...) { LL_WARNS("FinalverseShell") << "writeContext failed" << LL_ENDL; }
                         LL_INFOS("FinalverseShell") << "genesis world=" << w << " title=" << g.title << LL_ENDL;
                     }
                 }
@@ -2779,6 +2852,8 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
     // Ω-XXIII: P representation level, T time of day, I immersive, U hide the interface
     if (key == 'P') { e->post([e] { e->setRepresentation(e->reprLevel == "mapped" ? "best" : "mapped"); }); return true; }
     if (key == 'T') { e->post([e] { const std::string t = e->model.timeOfDay; e->setTimeOfDay(t == "day" ? "golden" : t == "golden" ? "night" : "day"); }); return true; }
+    if (key == 'Y') { e->post([e] { const std::string x = e->renderEngine; e->setEngine(x == "auto" ? "storm" : x == "storm" ? "eevee" : x == "eevee" ? "cycles" : "auto"); }); return true; }
+    if (key == 'C' && (mask & MASK_SHIFT)) { e->post([e] { e->requestComparison(); }); return true; }
     if (key == 'I') { m->immersive = !m->immersive; return true; }
     if (key == 'U') { m->hideUi = !m->hideUi; return true; }
     if (key == 'R') { e->post([e] { e->resetCamera(); }); return true; }
@@ -2996,6 +3071,54 @@ void LLFloaterFinalverseShell::draw()
             S32 qa = text(ql, qx + 32, top - 28, T.ink, 0, true);
             if (!qd.empty()) text(qd, qa + 10, top - 28, T.ink3, 0);
             m->hit(qr, [eng, qi] { eng->post([eng, qi] { static const char* n[] = { "cinematic", "high", "balanced", "performance" }; eng->setQuality(n[(qi + 1) % 4]); }); }, "quality");
+            // Ω-XXIV render engine pill: the selected engine, what is actually on screen (from the
+            // frame transport's provenance) and the Render Director's progressive state
+            {
+                static double lastRead = -1;
+                static std::string dirState, dirEngine, dirDetail, dirProv;
+                if (t - lastRead > .25)
+                {
+                    lastRead = t;
+                    dirState.clear(); dirDetail.clear();
+                    try {
+                        std::ifstream f(fs::path(eng->frames) / "director-status.json");
+                        if (f) {
+                            std::stringstream ss; ss << f.rdbuf();
+                            const bj::object d = bj::parse(ss.str()).as_object();
+                            auto sv = [&](const char* k) { auto* x = d.if_contains(k); return x && x->is_string() ? std::string(x->as_string()) : std::string(); };
+                            dirState = sv("state"); dirEngine = sv("engine");
+                            if (auto* pi = d.if_contains("pass_index"); pi && pi->is_int64())
+                                dirDetail = "pass " + std::to_string(pi->as_int64() + 1) + (d.contains("passes") ? "/" + std::to_string(d.at("passes").to_number<int64_t>()) : "");
+                            if (auto* sm = d.if_contains("samples"); sm && sm->is_int64() && dirState == "refining") dirDetail += " · " + std::to_string(sm->as_int64()) + " spp";
+                            if (auto* pv = d.if_contains("provenance"); pv && pv->is_object())
+                                dirProv = std::string(pv->as_object().at("engine").as_string()) + " " + std::string(pv->as_object().at("request").as_string()) + " · frame " +
+                                          std::string(pv->as_object().at("frame_sha256").as_string()).substr(0, 12) + " · scene " + std::string(pv->as_object().at("scene_revision").as_string()).substr(0, 12);
+                            if (dirState == "fallback-storm") dirDetail = "refinement failed — Storm";
+                        }
+                    } catch (...) {}
+                }
+                std::string presented;
+                { std::lock_guard g(eng->nativeMetaM); presented = fvft::text(eng->nativeMeta.backend, sizeof eng->nativeMeta.backend); }
+                static const std::map<std::string, std::string> names = { { "auto", "Auto" }, { "storm", "Storm" }, { "eevee", "Eevee" }, { "cycles", "Cycles" } };
+                const bool refinedOnScreen = presented.rfind("Cycles", 0) == 0 || presented.rfind("Eevee", 0) == 0;
+                const std::string el = names.count(eng->renderEngine) ? names.at(eng->renderEngine) : eng->renderEngine;
+                std::string ed = eng->renderEngine == "storm" ? std::string() : refinedOnScreen ? presented.substr(0, presented.find(" over")) : dirState == "refining" ? "refining " + dirDetail : dirState == "navigating" ? "Storm · moving" : dirDetail.empty() ? std::string("Storm") : dirDetail;
+                const S32 ew = width(el, 0, true) + (ed.empty() ? 0 : width(ed, 0) + 10) + 46, ex = qx - 10 - ew;
+                const LLRect er(ex, top - 6, qx - 10, top - 40);
+                panel(er.mLeft, er.mTop, er.mRight, er.mBottom, 17.f, true);
+                if (m->focused("engine")) focusRing(er, 16);
+                dot((F32)ex + 18, (F32)top - 23, 4.5f, refinedOnScreen ? T.accent : eng->renderEngine == "storm" ? T.ink3 : T.live);
+                S32 ea = text(el, ex + 32, top - 28, T.ink, 0, true);
+                if (!ed.empty()) text(ed, ea + 10, top - 28, refinedOnScreen ? T.accent : T.ink3, 0);
+                const std::string prov = dirProv;
+                m->hit(er, [eng, prov, refinedOnScreen] {
+                    eng->post([eng, prov, refinedOnScreen] {
+                        if (refinedOnScreen && !prov.empty()) eng->toast("On screen: " + prov);
+                        const std::string x = eng->renderEngine;
+                        eng->setEngine(x == "auto" ? "storm" : x == "storm" ? "eevee" : x == "eevee" ? "cycles" : "auto");
+                    });
+                }, "engine");
+            }
         }
         panel(px, top - 6, W - 20, top - 40, 17.f, true);
         const float pulse = (state == MS_REPLICA_LIVE && !eng->reducedMotion) ? (float)(.55 + .45 * std::sin(t * 3.2)) : 1.f;
@@ -3970,8 +4093,9 @@ void LLFloaterFinalverseShell::draw()
                                           { "H", "Home" }, { "Arrows · drag · wheel", "Orbit and zoom (presentation only)" }, { "R  ·  O", "Reset camera · orbit" },
                                           { "G · W A S D · Q E", "Walk the street (collision, ground following)" }, { "P  ·  T", "Representation level · time of day" },
                                           { "I  ·  U", "Immersive layout · hide interface (cinematic)" },
+                                          { "Y  ·  Shift+C", "Render engine (Auto · Storm · Eevee · Cycles) · same-camera comparison" },
                                           { "Ctrl + / Ctrl −", "Text size" }, { "Esc", "Clear selection" } };
-        const S32 w = 600, h = 60 + 15 * 22, l = (W - w) / 2, tt = (H + h) / 2;
+        const S32 w = 640, h = 60 + 16 * 22, l = (W - w) / 2, tt = (H + h) / 2;
         panel(l, tt, l + w, tt - h, 18.f, true);
         text("Keyboard", l + 24, tt - 32, T.ink, 1, true);
         S32 y = tt - 60;
@@ -4484,6 +4608,8 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "immersive") m->immersive = arg != "off";
         else if (cmd == "ui") m->hideUi = arg == "off";
         else if (cmd == "quality") eng->post([eng, arg] { eng->setQuality(arg); });
+        else if (cmd == "engine") eng->post([eng, arg] { eng->setEngine(arg); });
+        else if (cmd == "compare") eng->post([eng] { eng->requestComparison(); });
         else if (cmd == "walk") eng->post([eng, arg] { if ((arg == "on") != eng->walking) eng->walkToggle(); });
         else if (cmd == "walkstep") eng->post([eng, arg] { double f = 1, s2 = 0; std::istringstream(arg) >> f >> s2; eng->walkStep(f, s2); });
         else if (cmd == "walkturn") eng->post([eng, arg] { eng->walkTurn(std::atof(arg.c_str())); });
