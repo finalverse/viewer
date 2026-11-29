@@ -33,6 +33,10 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <set>
+#include <tuple>
 #include <csignal>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -453,6 +457,67 @@ std::vector<std::array<double, 2>> polyline(const rapidjson::Value &v, size_t ma
   return out;
 }
 
+
+// ---------------------------------------------------------------------- Ω-XXV cell streaming
+// Genesis 4 spatial cells streamed as Storm overlays on top of the active context (same frame).
+// OUTPUT/cells.json (finalverse.storm-cells/1, owner-private), written by the streaming runtime:
+//   {schema, revision, cells: [{id, fwd, cas, replaces?: [ids]}]}   (order = priority)
+// A loader thread decodes FWD cells (storm::load_fwd_scene: digest-checked CAS, textures); the
+// render thread adopts them and uploads surfaces within a per-frame budget. A cell listed with
+// `replaces` keeps the replaced overlays visible until it is fully resident, then swaps them out
+// in the same frame (no holes, e.g. massing -> procedural, or one building's new representation).
+struct CellStream {
+  struct Want { std::string id, fwd, cas; std::vector<std::string> replaces; size_t order = 0; };
+  struct Ready { Want want; storm::FwdScene scene; std::string error; double load_ms = 0; };
+  std::string raw;
+  uint64_t revision = 0;
+  std::map<std::string, Want> want;
+  std::mutex m;
+  std::condition_variable cv;
+  std::deque<Want> queue;
+  std::deque<Ready> ready;
+  std::set<std::string> loading, uploading, evict;
+  std::map<std::string, std::chrono::steady_clock::time_point> requested;
+  std::map<std::string, double> requestToResidentMs, loadMs;
+  uint64_t loads = 0, refused = 0, removed = 0, swaps = 0, cancelled = 0, budgetFrames = 0;
+  double budgetMs = 4.0, lastStepMs = 0, maxStepMs = 0;
+  std::string lastError;
+  bool stop = false;
+  std::thread th, th2;
+  void start() {
+    th = std::thread([this] { loop(); });
+    th2 = std::thread([this] { loop(); });   // two decoders: PNG decode dominates a cell load
+  }
+  void loop() {
+    {
+      for (;;) {
+        Want w;
+        {
+          std::unique_lock<std::mutex> lk(m);
+          cv.wait(lk, [this] { return stop || !queue.empty(); });
+          if (stop) return;
+          w = std::move(queue.front());
+          queue.pop_front();
+        }
+        Ready r;
+        r.want = w;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string err;
+        if (!storm::load_fwd_scene(w.fwd, w.cas, r.scene, err)) r.error = err.empty() ? "refused" : err;
+        r.load_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::lock_guard<std::mutex> lk(m);
+        ready.push_back(std::move(r));
+      }
+    }
+  }
+  ~CellStream() {
+    { std::lock_guard<std::mutex> lk(m); stop = true; }
+    cv.notify_all();
+    if (th.joinable()) th.join();
+    if (th2.joinable()) th2.join();
+  }
+};
+
 volatile std::sig_atomic_t gStop = 0;
 void on_signal(int) { gStop = 1; }
 
@@ -574,6 +639,10 @@ int main(int argc, char **argv) {
       save(out / "transport.json", transport.discovery());
     }
     storm::SceneContexts contexts(renderer);
+    CellStream cells;
+    cells.start();
+    if (const char *b = std::getenv("FINALVERSE_STORM_CELL_BUDGET_MS")) cells.budgetMs = std::clamp(std::atof(b), .5, 16.0);
+    double lastCellStatus = -1;
     const float lightUnits = std::getenv("FINALVERSE_STORM_LIGHT_UNITS") ? float(std::atof(std::getenv("FINALVERSE_STORM_LIGHT_UNITS"))) : 1.6f;
     contexts.set_light_units(lightUnits);  // Ω-XXIII: glTF candela -> Storm HDR light units (calibrated on the lantern street)
     // Ω-XX Genesis runtime: worker-thread generation, frame-budgeted uploads, materialisation
@@ -1292,6 +1361,103 @@ int main(int argc, char **argv) {
           for (int j = 0; j < 3; j++) targetFocus[j] = (b.shown[j] - origin[j]) * unit;
       }
       for (int j = 0; j < 3; j++) focus[j] += (targetFocus[j] - focus[j]) * ca;
+      // ---------------------------------------------------------- Ω-XXV cell streaming
+      try {
+        const fs::path cf = out / "cells.json";
+        if (fs::exists(cf)) {
+          auto raw = read(cf, 1 << 20, true);
+          if (raw != cells.raw) {
+            cells.raw = raw;
+            auto d = living::parse(raw);
+            living::require(living::text(d["schema"]) == "finalverse.storm-cells/1", "cells schema");
+            living::keys(d, {"schema", "revision", "cells"}, {"budget_ms", "note"});
+            cells.revision = living::integer(d["revision"]);
+            if (d.HasMember("budget_ms")) cells.budgetMs = living::number(d["budget_ms"], .5, 16.0);
+            std::map<std::string, CellStream::Want> next;
+            size_t order = 0;
+            living::require(d["cells"].IsArray() && d["cells"].Size() <= 512, "cells array");
+            for (auto &c : d["cells"].GetArray()) {
+              living::keys(c, {"id", "fwd", "cas"}, {"replaces", "maturity", "priority"});
+              CellStream::Want w;
+              w.id = living::text(c["id"], 120);
+              w.fwd = living::text(c["fwd"], 1024);
+              w.cas = living::text(c["cas"], 1024);
+              living::require(fs::path(w.fwd).is_absolute() && fs::path(w.cas).is_absolute(), "absolute cell paths");
+              if (c.HasMember("replaces")) {
+                living::require(c["replaces"].IsArray() && c["replaces"].Size() <= 64, "replaces");
+                for (auto &r : c["replaces"].GetArray()) w.replaces.push_back(living::text(r, 120));
+              }
+              w.order = order++;
+              next[w.id] = w;
+            }
+            // what the replacements still need on screen until they are resident
+            std::set<std::string> placeholders;
+            for (auto &[id, w] : next)
+              if (!contexts.overlay_resident(id))
+                for (auto &r : w.replaces) placeholders.insert(r);
+            std::lock_guard<std::mutex> lk(cells.m);
+            for (auto it = cells.queue.begin(); it != cells.queue.end();)
+              if (!next.count(it->id)) { cells.loading.erase(it->id); it = cells.queue.erase(it); cells.cancelled++; } else ++it;
+            // evictions are spread over frames (a fly-out can drop dozens of cells at once and
+            // destroying thousands of surfaces in one frame stalls it): queued, removed under budget
+            for (auto &id : contexts.overlays())
+              if (!next.count(id) && !placeholders.count(id)) { cells.evict.insert(id); cells.uploading.erase(id); }
+            std::vector<CellStream::Want> fresh;
+            for (auto &[id, w] : next)
+              if (!contexts.overlay_started(id) && !cells.loading.count(id)) fresh.push_back(w);
+            std::sort(fresh.begin(), fresh.end(), [](auto &a, auto &b) { return a.order < b.order; });
+            for (auto &w : fresh) { cells.loading.insert(w.id); cells.requested[w.id] = Clock::now(); cells.queue.push_back(w); }
+            cells.want = std::move(next);
+            cells.cv.notify_all();
+          }
+        }
+      } catch (const std::exception &e) { refusals++; cells.refused++; cells.lastError = std::string("cells refused: ") + e.what(); }
+      {
+        std::deque<CellStream::Ready> got;
+        { std::lock_guard<std::mutex> lk(cells.m); got.swap(cells.ready); }
+        for (auto &r : got) {
+          cells.loading.erase(r.want.id);
+          if (!cells.want.count(r.want.id)) { cells.cancelled++; continue; }
+          if (!r.error.empty()) { cells.refused++; cells.lastError = r.want.id + ": " + r.error; continue; }
+          std::string err;
+          if (contexts.adopt(r.want.id, r.want.fwd, std::move(r.scene), err)) { cells.uploading.insert(r.want.id); cells.loads++; cells.loadMs[r.want.id] = r.load_ms; }
+          else { cells.refused++; cells.lastError = r.want.id + ": " + err; }
+        }
+        const auto s0 = Clock::now();
+        for (auto it = cells.evict.begin(); it != cells.evict.end();) {
+          if (cells.want.count(*it)) { it = cells.evict.erase(it); continue; }   // wanted again: keep it
+          if (std::chrono::duration<double, std::milli>(Clock::now() - s0).count() > cells.budgetMs * .5) break;
+          contexts.overlay_remove(*it);
+          cells.removed++;
+          it = cells.evict.erase(it);
+        }
+        std::vector<std::pair<size_t, std::string>> up;
+        for (auto &id : cells.uploading) up.push_back({cells.want.count(id) ? cells.want[id].order : 1u << 30, id});
+        std::sort(up.begin(), up.end());
+        for (auto &[o, id] : up) {
+          (void)o;
+          const double left = cells.budgetMs - std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+          if (left <= 0) { cells.budgetFrames++; break; }
+          std::string err;
+          if (contexts.overlay_step(id, left, err)) {
+            cells.uploading.erase(id);
+            if (cells.requested.count(id)) cells.requestToResidentMs[id] = std::chrono::duration<double, std::milli>(Clock::now() - cells.requested[id]).count();
+            if (auto w = cells.want.find(id); w != cells.want.end())
+              for (auto &r : w->second.replaces)
+                if (contexts.overlay_started(r)) { contexts.overlay_remove(r); cells.uploading.erase(r); cells.swaps++; }
+            // an overlay that is neither wanted nor a placeholder any more goes now
+            for (auto &other : contexts.overlays()) {
+              if (cells.want.count(other)) continue;
+              bool needed = false;
+              for (auto &[wid, ww] : cells.want)
+                if (!contexts.overlay_resident(wid) && std::find(ww.replaces.begin(), ww.replaces.end(), other) != ww.replaces.end()) needed = true;
+              if (!needed) cells.evict.insert(other);
+            }
+          } else if (!err.empty()) { cells.uploading.erase(id); cells.refused++; cells.lastError = id + ": " + err; }
+        }
+        cells.lastStepMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+        cells.maxStepMs = std::max(cells.maxStepMs, cells.lastStepMs);
+      }
       // Presentation rebasing: render space = (x, up, -north) relative to the focus.
       if (auto *surfaces = contexts.surfaces()) {
         size_t surfaceIndex = 0;
@@ -1313,6 +1479,11 @@ int main(int argc, char **argv) {
           const float sc[] = {hidden ? 1e-6f : 1.f, hidden ? 1e-6f : 1.f, hidden ? 1e-6f : 1.f};
           renderer.set_transform(s.id, off, sc);
         }
+      }
+      {  // Ω-XXV: streamed cells share the context's frame and its focus rebasing
+        const float off[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
+        const float one[] = {1.f, 1.f, 1.f};
+        contexts.for_each_overlay_surface([&](storm::ContextSurface &s) { renderer.set_transform(s.id, off, one); });
       }
       {  // Ω-XXIII: local lights live in the same focus-rebased render space as the surfaces
         const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
@@ -1517,6 +1688,56 @@ int main(int argc, char **argv) {
         }
       }
       frameMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+      if (!cells.raw.empty()) {
+        const double nowC = std::chrono::duration<double>(Clock::now() - started).count();
+        if (nowC - lastCellStatus > .25) {
+          lastCellStatus = nowC;
+          rapidjson::StringBuffer cb;
+          rapidjson::Writer<rapidjson::StringBuffer> cw(cb);
+          const auto &cst = contexts.stats();
+          cw.StartObject();
+          cw.Key("schema"); cw.String("finalverse.storm-cells-status/1");
+          cw.Key("revision"); cw.Uint64(cells.revision);
+          cw.Key("t"); cw.Double(nowC);
+          cw.Key("resident"); cw.StartArray();
+          for (auto &id : contexts.overlays())
+            if (contexts.overlay_resident(id)) cw.String(id.c_str());
+          cw.EndArray();
+          cw.Key("uploading"); cw.StartArray(); for (auto &id : cells.uploading) cw.String(id.c_str()); cw.EndArray();
+          size_t loadingN = 0;
+          { std::lock_guard<std::mutex> lk(cells.m); loadingN = cells.loading.size(); }
+          cw.Key("loading"); cw.Uint64(loadingN);
+          cw.Key("evicting"); cw.Uint64(cells.evict.size());
+          cw.Key("overlay_triangles"); cw.Uint64(cst.overlay_triangles);
+          cw.Key("overlay_surfaces"); cw.Uint64(cst.overlay_surfaces);
+          cw.Key("overlay_lights"); cw.Uint64(cst.overlay_lights);
+          cw.Key("overlay_textures"); cw.Uint64(cst.overlay_textures);
+          cw.Key("loads"); cw.Uint64(cells.loads);
+          cw.Key("removed"); cw.Uint64(cells.removed);
+          cw.Key("swaps"); cw.Uint64(cells.swaps);
+          cw.Key("cancelled"); cw.Uint64(cells.cancelled);
+          cw.Key("refused"); cw.Uint64(cells.refused);
+          cw.Key("budget_ms"); cw.Double(cells.budgetMs);
+          cw.Key("budget_exhausted_frames"); cw.Uint64(cells.budgetFrames);
+          cw.Key("last_step_ms"); cw.Double(cells.lastStepMs);
+          cw.Key("max_step_ms"); cw.Double(cells.maxStepMs);
+          cw.Key("max_texture_upload_ms"); cw.Double(cst.max_overlay_texture_ms);
+          cw.Key("texture_uploads"); cw.Uint64(cst.overlay_texture_uploads);
+          cw.Key("max_surface_ms"); cw.Double(cst.max_overlay_surface_ms);
+          cw.Key("max_surface_triangles"); cw.Uint64(cst.max_overlay_surface_triangles);
+          cw.Key("request_to_resident_ms"); cw.StartObject();
+          for (auto &[id, v] : cells.requestToResidentMs) { cw.Key(id.c_str()); cw.Double(v); }
+          cw.EndObject();
+          cw.Key("load_ms"); cw.StartObject();
+          for (auto &[id, v] : cells.loadMs) { cw.Key(id.c_str()); cw.Double(v); }
+          cw.EndObject();
+          cw.Key("last_error"); cw.String(cells.lastError.c_str());
+          cw.EndObject();
+          try { save(out / "cells-status.json", {cb.GetString(), cb.GetSize()}); } catch (const std::exception &) {}
+          if (cells.requestToResidentMs.size() > 600) cells.requestToResidentMs.clear();
+          if (cells.loadMs.size() > 600) cells.loadMs.clear();
+        }
+      }
       if (frameMs.size() > 240) frameMs.pop_front();
       if ((!feed.path.empty() || haveContext) && now - lastStatus > .25) {  // Ω-XXIII: FWD contexts report too
         lastStatus = now;

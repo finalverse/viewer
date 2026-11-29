@@ -2,9 +2,9 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXIV local candidate: photometry, key light, physical falloff, ambient hemisphere)",
-  "frozen_source_commit": "e4ce21ec6adcdab196dccd07d2641c9d35ff4f7b",
-  "source_status": "local \u03a9-XXIV candidate on feat/omega-xxiv-storm-20261129; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXV local candidate: \u03a9-XXIV photometry + streamed overlays)",
+  "frozen_source_commit": "7964762fe8ff39dca9406b187c9e0bb97c8c51c5",
+  "source_status": "local \u03a9-XXV candidate on feat/omega-xxv-storm-20261130; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
@@ -24,11 +24,11 @@
     },
     {
       "path": "include/storm/scene_context.h",
-      "sha256": "38a358ee758ef69e11a2dd06e4b6518152a502791184459f4d783d09ee8b1506"
+      "sha256": "d9b4c2586aec65e2419abc302e927a60c7a0b4877e2fbd61016e468c639d166e"
     },
     {
       "path": "src/render/scene_context.cpp",
-      "sha256": "dff643e905de696fa6839c66453df51f4cd3ff5f0f8c221613c83d058add28ea"
+      "sha256": "f6451d0b76503745d87633307a7c9205bfaa913c2c66a9d119601e0de36151be"
     },
     {
       "path": "world-definition/CMakeLists.txt",
