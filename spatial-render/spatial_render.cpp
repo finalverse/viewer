@@ -76,6 +76,24 @@ void save(const fs::path &p, const std::string &s) {
   fs::rename(part, p);
 }
 
+// Ω-XXIV Storm Compose: a progressive Cycles/Eevee refinement of exactly the view Storm is
+// presenting (same scene definition, same control sequence, camera settled). Presented through
+// the same frame transport with a short CPU cross-fade; dropped the moment the camera moves or
+// the control changes. finalverse.storm-refinement/1 in OUTPUT/refine.json (owner-private):
+//   {schema, control_sequence, definition_sha256, image (abs P6 PPM, frame size), sha256,
+//    engine, pass, samples, request}
+struct Refinement {
+  bool valid = false;
+  uint64_t sequence = 0;
+  std::string definition, engine, request, sha;
+  int pass = -1, samples = 0;
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> rgb;
+  std::chrono::steady_clock::time_point arrived{};
+  std::string raw;
+  uint64_t presented = 0, dropped = 0;
+};
+
 struct Control {
   std::string context, fwd, cas, definition, transition = "semantic", lighting = "daylight", target, presentation = "realistic";
   bool frameSelection = false;
@@ -93,6 +111,16 @@ struct Control {
   bool native() const { return !kind.empty() && kind != "fwd"; }
   bool live = false, orbit = false, has_camera = false, reduced_motion = false;
   std::string quality;  // Ω-XXII rendering quality profile (empty: keep the current one)
+  // Ω-XXIV Universal Scene Fabric photometry (finalverse.reality.*): physical, pre-exposed
+  // lighting shared with the Eevee/Cycles backends. Replaces the style's eye-adaptation curves.
+  struct Photometry {
+    bool on = false, neutral = true;
+    double exposure_ev = 0, sun_radiance = 20, light_scale = 1, emissive_scale = 1;
+    double moon_irradiance = 0, night_sky = 0, moon_el = 38, moon_az = 35;
+    // Ω-XXIV Cycles-baked irradiance probes (finalverse.reality.lighting-asset/1)
+    std::string asset_path, asset_sha;
+    double asset_scale = 0;
+  } photo;
   Vec center{}, extent{};
   double yaw = .6, pitch = -.45, distance = 0;
   std::set<std::string> highlight;
@@ -172,7 +200,7 @@ Control control(const std::string &raw) {
          {"live", "camera", "highlight", "overlays", "lighting", "orbit", "target_resident", "reduced_motion", "presentation", "frame"});
   else  // 0.3 (Ω-XX) adds the visual style and an explicit sun
     keys(d, {"schema", "sequence", "context", "fwd", "cas", "definition_sha256", "focus", "transition"},
-         {"live", "camera", "highlight", "overlays", "lighting", "orbit", "target_resident", "reduced_motion", "presentation", "frame", "style", "sun", "genesis", "quality"});
+         {"live", "camera", "highlight", "overlays", "lighting", "orbit", "target_resident", "reduced_motion", "presentation", "frame", "style", "sun", "genesis", "quality", "photometry"});
   Control c;
   c.sequence = integer(d["sequence"]);
   c.context = text(d["context"]);
@@ -230,6 +258,32 @@ Control control(const std::string &raw) {
     c.sunElevation = number(d["sun"]["elevation_deg"], -90, 90);
     c.sunAzimuth = number(d["sun"]["azimuth_deg"], -360, 720);
     c.has_sun = true;
+  }
+  if (d.HasMember("photometry")) {
+    const auto &p = d["photometry"];
+    keys(p, {"exposure_ev", "sun_radiance", "per_candela", "emissive_scale"}, {"ev100", "pre_exposure", "moon_irradiance", "night_sky_irradiance", "moon_dir", "look", "sky_scale_clamped", "calibration", "lighting_asset"});
+    c.photo.on = true;
+    c.photo.exposure_ev = number(p["exposure_ev"], -10, 10);
+    c.photo.sun_radiance = number(p["sun_radiance"], 1e-3, 200);
+    c.photo.light_scale = number(p["per_candela"], 0, 10);
+    c.photo.emissive_scale = number(p["emissive_scale"], 0, 16);
+    if (p.HasMember("moon_irradiance")) c.photo.moon_irradiance = number(p["moon_irradiance"], 0, 16);
+    if (p.HasMember("night_sky_irradiance")) c.photo.night_sky = number(p["night_sky_irradiance"], 0, 16);
+    if (p.HasMember("moon_dir")) {
+      require(p["moon_dir"].IsArray() && p["moon_dir"].Size() == 2, "moon_dir [elevation, azimuth]");
+      c.photo.moon_el = number(p["moon_dir"][0], -90, 90);
+      c.photo.moon_az = number(p["moon_dir"][1], -360, 720);
+    }
+    if (p.HasMember("look")) { const auto l = text(p["look"], 16); require(l == "neutral" || l == "style", "photometry look"); c.photo.neutral = l == "neutral"; }
+    if (p.HasMember("lighting_asset")) {
+      const auto &la = p["lighting_asset"];
+      keys(la, {"path", "sha256", "scale"});
+      c.photo.asset_path = text(la["path"], 1024);
+      require(fs::path(c.photo.asset_path).is_absolute(), "absolute lighting asset path");
+      c.photo.asset_sha = text(la["sha256"]);
+      require(hex(c.photo.asset_sha, 64), "lighting asset digest");
+      c.photo.asset_scale = number(la["scale"], 0, 10);
+    }
   }
   if (d.HasMember("genesis")) {
     keys(d["genesis"], {"stream", "world"});
@@ -474,9 +528,15 @@ int main(int argc, char **argv) {
     // allows, for throughput measurements only.
     const bool uncapped = std::getenv("FINALVERSE_STORM_UNCAPPED") && std::string(std::getenv("FINALVERSE_STORM_UNCAPPED")) == "1";
     auto nextFrame = std::chrono::steady_clock::now();
+    // Ω-XXIV resource-aware scheduling: while the camera is settled and a refinement backend is
+    // rendering this exact view on the same GPU, Storm presents at 15 fps instead of 60 (the
+    // frames are identical); full rate resumes on the first frame after any control change.
+    bool yieldGpu = false;
+    uint64_t yieldedFrames = 0;
     auto pace = [&]() {
       if (uncapped) return;
-      const auto period = std::chrono::nanoseconds(16666667);
+      const auto period = std::chrono::nanoseconds(yieldGpu ? 66666667 : 16666667);
+      if (yieldGpu) yieldedFrames++;
       nextFrame += period;
       const auto now = std::chrono::steady_clock::now();
       if (now > nextFrame + period) nextFrame = now;  // fell behind: resynchronise, never burst
@@ -496,7 +556,8 @@ int main(int argc, char **argv) {
       save(out / "transport.json", transport.discovery());
     }
     storm::SceneContexts contexts(renderer);
-    contexts.set_light_units(std::getenv("FINALVERSE_STORM_LIGHT_UNITS") ? float(std::atof(std::getenv("FINALVERSE_STORM_LIGHT_UNITS"))) : 1.6f);  // Ω-XXIII: glTF candela -> Storm HDR light units (calibrated on the lantern street)
+    const float lightUnits = std::getenv("FINALVERSE_STORM_LIGHT_UNITS") ? float(std::atof(std::getenv("FINALVERSE_STORM_LIGHT_UNITS"))) : 1.6f;
+    contexts.set_light_units(lightUnits);  // Ω-XXIII: glTF candela -> Storm HDR light units (calibrated on the lantern street)
     // Ω-XX Genesis runtime: worker-thread generation, frame-budgeted uploads, materialisation
     std::string previousControl, previousUpdate, updateHash, sync = "none", lastError;
     storm::genesis::Runtime genesis(renderer);
@@ -630,6 +691,85 @@ int main(int argc, char **argv) {
     auto previous = Clock::now();
     const int captureEvery = std::max(1, std::atoi(std::getenv("FINALVERSE_STORM_CAPTURE_EVERY") ? std::getenv("FINALVERSE_STORM_CAPTURE_EVERY") : useShm ? "1" : "2"));
     uint64_t published = 0, dropped = 0;
+    Refinement refine;
+    // Ω-XXIV baked irradiance probes at the view position
+    struct Probe { double x, y; float up[3], low[3]; };
+    std::vector<Probe> probes;
+    std::string probeKey, probeState = "none";
+    auto loadProbes = [&](const Control &c) {
+      const std::string key = c.photo.asset_path + "|" + c.photo.asset_sha + "|" + std::to_string(c.photo.asset_scale) + "|" + c.definition + "|" + std::to_string(c.sunElevation);
+      if (key == probeKey) return;
+      probeKey = key;
+      probes.clear();
+      if (!c.photo.on || c.photo.asset_path.empty()) { probeState = "none"; return; }
+      try {
+        const auto raw = read(c.photo.asset_path, 8u << 20);
+        living::require(sha(raw) == c.photo.asset_sha, "lighting asset digest");
+        auto d = living::parse(raw);
+        living::require(living::text(d["schema"]) == "finalverse.reality.lighting-asset/1", "lighting asset schema");
+        // validity: same scene definition and sun position (else the bake is stale)
+        living::require(living::text(d["definition_sha256"]) == c.definition, "stale lighting asset: scene definition changed");
+        const auto &sun = d["environment"]["sun"];
+        const double tol = d.HasMember("validity") && d["validity"].HasMember("sun_tolerance_deg") ? d["validity"]["sun_tolerance_deg"].GetDouble() : .5;
+        living::require(std::abs(sun["elevation_deg"].GetDouble() - c.sunElevation) <= tol && std::abs(std::remainder(sun["azimuth_deg"].GetDouble() - c.sunAzimuth, 360.0)) <= tol,
+                        "stale lighting asset: sun moved");
+        const auto &arr = d["probes"];
+        living::require(arr.IsArray() && arr.Size() > 0 && arr.Size() <= 4096, "probe count");
+        for (auto &pr : arr.GetArray()) {
+          Probe q{};
+          q.x = pr["position"][0].GetDouble(); q.y = pr["position"][1].GetDouble();
+          const auto &ir = pr["irradiance_rgb_lux"];
+          for (int k = 0; k < 3; k++) {
+            q.up[k] = float(ir["+z"][k].GetDouble() / M_PI * c.photo.asset_scale);
+            q.low[k] = float(ir["-z"][k].GetDouble() / M_PI * c.photo.asset_scale);
+          }
+          probes.push_back(q);
+        }
+        probeState = "active (" + std::to_string(probes.size()) + " probes)";
+      } catch (const std::exception &e) {
+        probes.clear();
+        probeState = std::string("refused: ") + e.what();
+        refusals++;
+        lastError = probeState;
+      }
+    };
+    double refineBlend = 0.0;
+    Clock::time_point composeStart{};
+    std::string presentationNow = "storm";
+    auto loadRefinement = [&](const fs::path &f) {
+      // bounded, private, digest-checked; a refusal keeps Storm presenting
+      const auto raw = read(f, 65536, true);
+      if (raw == refine.raw) return;
+      refine.raw = raw;
+      auto d = living::parse(raw);
+      living::require(living::text(d["schema"]) == "finalverse.storm-refinement/1", "refinement schema");
+      living::keys(d, {"schema", "control_sequence", "definition_sha256", "image", "sha256", "engine", "pass", "samples"}, {"request"});
+      Refinement r;
+      r.raw = raw;
+      r.sequence = living::integer(d["control_sequence"]);
+      r.definition = living::text(d["definition_sha256"]);
+      r.engine = living::text(d["engine"], 16);
+      living::require(r.engine == "cycles" || r.engine == "eevee", "refinement engine");
+      r.pass = int(living::integer(d["pass"]));
+      r.samples = int(living::integer(d["samples"]));
+      if (d.HasMember("request")) r.request = living::text(d["request"], 128);
+      const std::string img = living::text(d["image"], 1024);
+      living::require(fs::path(img).is_absolute(), "absolute refinement image");
+      const std::string bytes = read(img, size_t(fvft::kMaxWidth) * fvft::kMaxHeight * 3 + 64);
+      r.sha = living::text(d["sha256"]);
+      living::require(sha(bytes) == r.sha, "refinement digest");
+      unsigned w = 0, h = 0, mx = 0;
+      int consumed = 0;
+      living::require(std::sscanf(bytes.c_str(), "P6 %u %u %u%n", &w, &h, &mx, &consumed) == 3 && mx == 255, "P6 refinement image");
+      const size_t off = size_t(consumed) + 1;
+      living::require(bytes.size() >= off + size_t(w) * h * 3, "refinement pixels");
+      r.w = w; r.h = h;
+      r.rgb.assign(bytes.begin() + long(off), bytes.begin() + long(off + size_t(w) * h * 3));
+      r.valid = true;
+      r.arrived = Clock::now();
+      r.presented = refine.presented; r.dropped = refine.dropped;
+      refine = std::move(r);
+    };
     for (int i = 0; i < frames && !gStop; i++) {
       const auto t0 = Clock::now();
       const uint64_t t0ns = fvft::now_ns();
@@ -644,6 +784,7 @@ int main(int argc, char **argv) {
           auto raw = read(out / "context.json", 65536, true);
           if (raw != previousControl) {
             previousControl = raw;
+            yieldGpu = false;
             Control c = control(raw);
             // Ω-XXII: the Viewer's quality selector (presentation only)
             if (!c.quality.empty() && c.quality != renderer.quality().name) {
@@ -841,7 +982,8 @@ int main(int argc, char **argv) {
               if (genesisSun && !genesisStyle.empty()) { st.sun_elevation_deg = genesisSunEl; st.sun_azimuth_deg = genesisSunAz; }
               // eye adaptation for low sun: twilight scenes are shown about 1.4 EV brighter
               // (a fixed curve on the sun elevation, documented; not a metered auto-exposure)
-              if (!eng) st.look.exposure_ev += float(std::clamp((12.0 - st.sun_elevation_deg) / 16.0, 0.0, 1.0) * 1.4);
+              const bool photometric = c.photo.on && !eng;
+              if (!eng && !photometric) st.look.exposure_ev += float(std::clamp((12.0 - st.sun_elevation_deg) / 16.0, 0.0, 1.0) * 1.4);
               if (const char *ao = std::getenv("FINALVERSE_STORM_SSAO")) st.look.ambient_occlusion = float(std::clamp(std::atof(ao), 0.0, 1.0));
               if (!eng) {
                 // Ω-XXIII geographic look: a neutral urban ground beyond the tile (the Ω-XXI olive
@@ -850,12 +992,30 @@ int main(int argc, char **argv) {
                 st.look.shadow_desaturate = std::max(st.look.shadow_desaturate, .22f);
                 st.look.aerial_scale = std::min(st.look.aerial_scale, 1.6f);
                 st.look.temperature += .05f;
-                if (st.sun_elevation_deg > 10.0) st.look.exposure_ev += .45f;  // RenderLab: Storm daylight read ~0.5 EV darker than Eevee/Cycles on identical content
-                // night presentation: eyes adapt to lantern light (a fixed, documented curve)
-                st.look.exposure_ev += float(std::clamp((-2.0 - st.sun_elevation_deg) / 6.0, 0.0, 1.0) * 2.2);
+                if (!photometric) {
+                  if (st.sun_elevation_deg > 10.0) st.look.exposure_ev += .45f;  // RenderLab: Storm daylight read ~0.5 EV darker than Eevee/Cycles on identical content
+                  // night presentation: eyes adapt to lantern light (a fixed, documented curve)
+                  st.look.exposure_ev += float(std::clamp((-2.0 - st.sun_elevation_deg) / 6.0, 0.0, 1.0) * 2.2);
+                }
+              }
+              if (photometric) {
+                // Ω-XXIV: one physical exposure (EV100 -> Storm EV, pre-exposed sources) and, for
+                // RenderLab, a neutral look so engines are compared before any grading.
+                st.look.exposure_ev = float(c.photo.exposure_ev);
+                st.look.sun_radiance = float(c.photo.sun_radiance);
+                st.key_intensity = 1.f;
+                if (c.photo.neutral) {
+                  st.look.contrast = 1.f; st.look.saturation = 1.f; st.look.temperature = 0.f; st.look.tint = 0.f;
+                  for (int k = 0; k < 3; k++) { st.look.lift[k] = 0.f; st.look.gamma[k] = 1.f; st.look.gain[k] = 1.f; }
+                  st.look.vignette = 0.f; st.look.grain = 0.f; st.look.chromatic = 0.f; st.look.shadow_desaturate = 0.f;
+                  st.look.sepia = 0.f; st.look.posterize = 0.f; st.look.outline = 0.f;
+                  st.look.tone_curve = storm::Presentation::ToneCurve::AgX;
+                  // physical aerial perspective (the geographic look multiplies haze for mood)
+                  st.look.aerial_scale = 1.f; st.look.fog_density = 0.f;
+                }
               }
               need(renderer.set_presentation(st.look), renderer.error());
-              const std::string key = styleName + "|" + std::to_string(st.sun_elevation_deg) + "|" + std::to_string(st.sun_azimuth_deg) + "|" + c.context;
+              const std::string key = styleName + "|" + std::to_string(st.sun_elevation_deg) + "|" + std::to_string(st.sun_azimuth_deg) + "|" + c.context + "|" + std::to_string(st.look.sun_radiance);
               if (eng) {
                 // HDR studio: a dimmer fill so the cyclorama, the stage and the reflections of
                 // the softboxes carry the form (the Ω-XIX values were tuned for an LDR target)
@@ -877,9 +1037,30 @@ int main(int argc, char **argv) {
                 // moon fill replaces the absent sun. Presentation only, never world state.
                 const double el = st.sun_elevation_deg;
                 const float night = float(std::clamp((4.0 - el) / 8.0, 0.0, 1.0));
+                if (photometric) {
+                  // physical: lanterns and emissive surfaces are always on, at their measured
+                  // candela / nits in the shared unit system (negligible beside the sun by day)
+                  // cut where a 14 cd lantern falls below 0.02 lx (~1/50 of lantern-lit paving; below
+                  // what the night exposure resolves); by day lamps add < 0.1 % of the sky's light and
+                  // are switched off (Forward+ cost without a visible contribution)
+                  renderer.set_physical_light_falloff(true, 28.f);
+                  renderer.set_local_light_scale(el > 2.0 ? 0.f : float(c.photo.light_scale / lightUnits));
+                  renderer.set_emissive_scale(float(c.photo.emissive_scale));
+                  if (el < -2.0 && c.photo.moon_irradiance > 0) {
+                    float moon[3];
+                    living::sun_vector(c.photo.moon_el, c.photo.moon_az, moon);
+                    const float mc[] = {.80f, .86f, 1.f};
+                    const float sky = float(c.photo.night_sky / M_PI);
+                    const float amb[] = {sky * .55f, sky * .70f, sky};
+                    need(renderer.set_key_light(moon, mc, float(c.photo.moon_irradiance)), renderer.error());  // the sky keeps the real sun
+                    renderer.set_ambient(amb);
+                  }
+                } else {
+                renderer.set_physical_light_falloff(false);
                 renderer.set_local_light_scale(night);
                 renderer.set_emissive_scale(night);
-                if (el < -2.0) {
+                }
+                if (!photometric && el < -2.0) {
                   float moon[3];
                   living::sun_vector(38.0, std::fmod(st.sun_azimuth_deg + 160.0, 360.0), moon);
                   renderer.set_night_fill(float(std::clamp((-2.0 - el) / 6.0, 0.0, 1.0)), moon);
@@ -892,6 +1073,7 @@ int main(int argc, char **argv) {
                 }
               }
               lookFor = key;
+              loadProbes(c);
             }
             if (fidelity && preset != environmentFor && !(cinematic && contexts.info(c.context)->axes != "x,y,z")) {
               const auto e0 = Clock::now();
@@ -1115,6 +1297,27 @@ int main(int argc, char **argv) {
         const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
         renderer.set_local_light_offset(lo);
       }
+      if (!probes.empty()) {  // Ω-XXIV: inverse-distance blend of the 4 nearest baked probes at the focus
+        std::vector<std::pair<double, size_t>> best;
+        best.reserve(probes.size());
+        for (size_t k = 0; k < probes.size(); k++)
+          best.push_back({(probes[k].x - focus[0]) * (probes[k].x - focus[0]) + (probes[k].y - focus[1]) * (probes[k].y - focus[1]), k});
+        const size_t nb = std::min<size_t>(4, best.size());
+        std::partial_sort(best.begin(), best.begin() + long(nb), best.end());
+        best.resize(nb);
+        float up[3] = {0, 0, 0}, low[3] = {0, 0, 0};
+        double wsum = 0;
+        for (auto &b : best) {
+          if (b.first >= 1e29) continue;
+          const double w = 1.0 / std::max(b.first, .25);
+          for (int k = 0; k < 3; k++) { up[k] += float(w * probes[b.second].up[k]); low[k] += float(w * probes[b.second].low[k]); }
+          wsum += w;
+        }
+        if (wsum > 0) {
+          for (int k = 0; k < 3; k++) { up[k] = float(up[k] / wsum); low[k] = float(low[k] / wsum); }
+          renderer.set_ambient_hemisphere(up, low);
+        }
+      }
       for (size_t b = 0; b < beacons.size(); b++) {
         const Vec p = beaconPositions[b];
         const float off[] = {float((p[0] - origin[0]) * unit - focus[0]), float((p[2] - origin[2]) * unit - focus[2]), float(-((p[1] - origin[1]) * unit - focus[1]))};
@@ -1175,7 +1378,37 @@ int main(int argc, char **argv) {
           fvft::copy_text(m.units, sizeof m.units, info ? info->units : "");
           fvft::copy_text(m.transition, sizeof m.transition, active.transition);
           fvft::copy_text(m.synchronization, sizeof m.synchronization, active.live ? sync : "static");
-          fvft::copy_text(m.backend, sizeof m.backend, "OGRE Metal");
+          // Ω-XXIV Storm Compose
+          presentationNow = "storm";
+          try {
+            if (fs::exists(out / "refine.json")) loadRefinement(out / "refine.json");
+            else refine.valid = false;
+          } catch (const std::exception &e) { refine.valid = false; refusals++; lastError = std::string("refinement refused: ") + e.what(); }
+          const bool settledNow = (tag.flags & uint32_t(fvft::SETTLED)) && !active.live && !interpolating;
+          yieldGpu = settledNow && fs::exists(out / "refining.json");
+          const bool compatible = refine.valid && refine.sequence == tag.sequence && refine.definition == active.definition && refine.w == fw && refine.h == fh;
+          if (compatible && settledNow) {
+            // ramp in over 180 ms from the first compatible frame; later passes replace in place
+            if (refineBlend <= 0) composeStart = Clock::now();
+            refineBlend = std::max(1e-3, std::min(1.0, std::chrono::duration<double>(Clock::now() - composeStart).count() / .18));
+            const int a = int(std::lround(std::clamp(refineBlend, 0.0, 1.0) * 256));
+            uint8_t *px = transport.back_pixels();
+            const size_t n = size_t(fw) * fh;
+            for (size_t k = 0; k < n; k++) {
+              uint8_t *d = px + k * 4;
+              const uint8_t *r = refine.rgb.data() + k * 3;
+              d[0] = uint8_t((d[0] * (256 - a) + r[0] * a) >> 8);
+              d[1] = uint8_t((d[1] * (256 - a) + r[1] * a) >> 8);
+              d[2] = uint8_t((d[2] * (256 - a) + r[2] * a) >> 8);
+            }
+            refine.presented++;
+            presentationNow = refine.engine + "-refined";
+            fvft::copy_text(m.backend, sizeof m.backend, (refine.engine == "cycles" ? std::string("Cycles pass ") : std::string("Eevee pass ")) + std::to_string(refine.pass) + " " + std::to_string(refine.samples) + "spp over OGRE Metal");
+          } else {
+            if (refineBlend > 0 && refine.valid) refine.dropped++;
+            refineBlend = 0.0;
+            fvft::copy_text(m.backend, sizeof m.backend, "OGRE Metal");
+          }
           fvft::copy_text(m.last_error, sizeof m.last_error, lastError);
           if (transport.publish()) published++; else { published++; dropped++; }
           captures++;
@@ -1221,6 +1454,22 @@ int main(int argc, char **argv) {
         w.Key("refusals"); w.Uint64(refusals);
         str(w, "last_error", lastError);
         str(w, "backend", "OGRE Metal");
+        w.Key("presentation"); w.StartObject();  // Ω-XXIV adaptive rendering state
+        str(w, "source", presentationNow);
+        w.Key("refinement_valid"); w.Bool(refine.valid);
+        w.Key("refinement_sequence"); w.Uint64(refine.sequence);
+        w.Key("control_sequence"); w.Uint64(active.sequence);
+        str(w, "refinement_engine", refine.engine);
+        w.Key("refinement_pass"); w.Int(refine.pass);
+        w.Key("refinement_samples"); w.Int(refine.samples);
+        str(w, "refinement_request", refine.request);
+        w.Key("refined_frames_presented"); w.Uint64(refine.presented);
+        w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
+        w.Key("blend"); w.Double(refineBlend);
+        str(w, "baked_lighting", probeState);
+        w.Key("yielding_gpu"); w.Bool(yieldGpu);
+        w.Key("yielded_frames"); w.Uint64(yieldedFrames);
+        w.EndObject();
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
         save(out / "frame.json", {buf.GetString(), buf.GetSize()});
@@ -1300,6 +1549,22 @@ int main(int argc, char **argv) {
           w.Key("renderer_triangles"); w.Uint64(renderer.triangle_count());
           w.EndObject();
         }
+        w.Key("presentation"); w.StartObject();  // Ω-XXIV adaptive rendering state
+        str(w, "source", presentationNow);
+        w.Key("refinement_valid"); w.Bool(refine.valid);
+        w.Key("refinement_sequence"); w.Uint64(refine.sequence);
+        w.Key("control_sequence"); w.Uint64(active.sequence);
+        str(w, "refinement_engine", refine.engine);
+        w.Key("refinement_pass"); w.Int(refine.pass);
+        w.Key("refinement_samples"); w.Int(refine.samples);
+        str(w, "refinement_request", refine.request);
+        w.Key("refined_frames_presented"); w.Uint64(refine.presented);
+        w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
+        w.Key("blend"); w.Double(refineBlend);
+        str(w, "baked_lighting", probeState);
+        w.Key("yielding_gpu"); w.Bool(yieldGpu);
+        w.Key("yielded_frames"); w.Uint64(yieldedFrames);
+        w.EndObject();
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
         try { save(out / "genesis-status.json", {buf.GetString(), buf.GetSize()}); } catch (const std::exception &) {}

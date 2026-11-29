@@ -2,17 +2,17 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXIII local candidate)",
-  "frozen_source_commit": "d6b6ce25720349d22bbd48719baa88a0dad69d66",
-  "source_status": "local \u03a9-XXIII candidate on feat/omega-xxiii-storm-20261129; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXIV local candidate: photometry, key light, physical falloff, ambient hemisphere)",
+  "frozen_source_commit": "e4ce21ec6adcdab196dccd07d2641c9d35ff4f7b",
+  "source_status": "local \u03a9-XXIV candidate on feat/omega-xxiv-storm-20261129; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "a827a98cc8f5ba20e9d2ca83a9c13562a8ca297179bddd94e000e9e7f159332f"
+      "sha256": "ac5fd83c84c44e0c6a63dffe98a94202710bd94bbe76e3b91a37399915e5fc25"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "f4aca15bbf9506a2401273c78ba312e6d707e3ab69aa3918efaf2bcb15cc0346"
+      "sha256": "c08882f6d8af05a36c62b23a173e31df75825a841e7f409edb6ddb76e43ab888"
     },
     {
       "path": "include/storm/fwd_scene.h",

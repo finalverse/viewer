@@ -31,11 +31,11 @@ int main(int argc, char** argv)
     const fvft::SlotMeta& m = h->meta[mid];
     std::printf("{\"transport\":\"%s\",\"state\":%u,\"heartbeat_age_ms\":%.1f,\"producer_pid\":%llu,\"consumer_pid\":%u,\"published\":%llu,\"dropped\":%llu,"
                 "\"consumed\":%llu,\"last\":{\"sequence\":%llu,\"frame\":%llu,\"context\":\"%s\",\"control_sequence\":%llu,\"width\":%u,\"height\":%u,"
-                "\"settled\":%s,\"capture_ms\":%.2f,\"triangles\":%llu}}\n",
+                "\"settled\":%s,\"capture_ms\":%.2f,\"triangles\":%llu,\"backend\":\"%s\",\"render_start_ns\":%llu}}\n",
                 fvft::kSchema, fvft::load(h->state), double(fvft::now_ns() - fvft::load(h->heartbeat_ns)) / 1e6, (unsigned long long)h->producer_pid,
                 fvft::load(h->consumer_pid), (unsigned long long)fvft::load(h->published), (unsigned long long)fvft::load(h->dropped),
                 (unsigned long long)fvft::load(h->consumed), (unsigned long long)m.sequence, (unsigned long long)m.frame_index,
                 fvft::text(m.context, sizeof m.context).c_str(), (unsigned long long)m.control_sequence, m.width, m.height,
-                (m.flags & fvft::SETTLED) ? "true" : "false", m.capture_ms, (unsigned long long)m.triangles);
+                (m.flags & fvft::SETTLED) ? "true" : "false", m.capture_ms, (unsigned long long)m.triangles, fvft::text(m.backend, sizeof m.backend).c_str(), (unsigned long long)m.render_start_ns);
     return 0;
 }
