@@ -33,6 +33,10 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <set>
+#include <tuple>
 #include <csignal>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -87,6 +91,7 @@ struct Refinement {
   uint64_t sequence = 0;
   std::string definition, engine, request, sha;
   int pass = -1, samples = 0;
+  bool accumulated = false;  // Ω-XXV: samples merged into one estimate (not an independent pass)
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> rgb;
   std::chrono::steady_clock::time_point arrived{};
@@ -120,6 +125,9 @@ struct Control {
     // Ω-XXIV Cycles-baked irradiance probes (finalverse.reality.lighting-asset/1)
     std::string asset_path, asset_sha;
     double asset_scale = 0;
+    // Ω-XXV Cycles-baked irradiance volume (finalverse.reality.lighting-volume/1)
+    std::string volume_path, volume_sha;
+    double volume_scale = 0;
   } photo;
   Vec center{}, extent{};
   double yaw = .6, pitch = -.45, distance = 0;
@@ -261,7 +269,7 @@ Control control(const std::string &raw) {
   }
   if (d.HasMember("photometry")) {
     const auto &p = d["photometry"];
-    keys(p, {"exposure_ev", "sun_radiance", "per_candela", "emissive_scale"}, {"ev100", "pre_exposure", "moon_irradiance", "night_sky_irradiance", "moon_dir", "look", "sky_scale_clamped", "calibration", "lighting_asset"});
+    keys(p, {"exposure_ev", "sun_radiance", "per_candela", "emissive_scale"}, {"ev100", "pre_exposure", "moon_irradiance", "night_sky_irradiance", "moon_dir", "look", "sky_scale_clamped", "calibration", "lighting_asset", "lighting_volume"});
     c.photo.on = true;
     c.photo.exposure_ev = number(p["exposure_ev"], -10, 10);
     c.photo.sun_radiance = number(p["sun_radiance"], 1e-3, 200);
@@ -283,6 +291,15 @@ Control control(const std::string &raw) {
       c.photo.asset_sha = text(la["sha256"]);
       require(hex(c.photo.asset_sha, 64), "lighting asset digest");
       c.photo.asset_scale = number(la["scale"], 0, 10);
+    }
+    if (p.HasMember("lighting_volume")) {
+      const auto &lv = p["lighting_volume"];
+      keys(lv, {"path", "sha256", "scale"});
+      c.photo.volume_path = text(lv["path"], 1024);
+      require(fs::path(c.photo.volume_path).is_absolute(), "absolute lighting volume path");
+      c.photo.volume_sha = text(lv["sha256"]);
+      require(hex(c.photo.volume_sha, 64), "lighting volume digest");
+      c.photo.volume_scale = number(lv["scale"], 0, 10);
     }
   }
   if (d.HasMember("genesis")) {
@@ -452,6 +469,69 @@ std::vector<std::array<double, 2>> polyline(const rapidjson::Value &v, size_t ma
   return out;
 }
 
+
+// ---------------------------------------------------------------------- Ω-XXV cell streaming
+// Genesis 4 spatial cells streamed as Storm overlays on top of the active context (same frame).
+// OUTPUT/cells.json (finalverse.storm-cells/1, owner-private), written by the streaming runtime:
+//   {schema, revision, cells: [{id, fwd, cas, replaces?: [ids]}]}   (order = priority)
+// A loader thread decodes FWD cells (storm::load_fwd_scene: digest-checked CAS, textures); the
+// render thread adopts them and uploads surfaces within a per-frame budget. A cell listed with
+// `replaces` keeps the replaced overlays visible until it is fully resident, then swaps them out
+// in the same frame (no holes, e.g. massing -> procedural, or one building's new representation).
+struct CellStream {
+  struct Want { std::string id, fwd, cas, group; std::vector<std::string> replaces; size_t order = 0; };
+  struct Ready { Want want; storm::FwdScene scene; std::string error; double load_ms = 0; };
+  std::string raw;
+  uint64_t revision = 0;
+  std::map<std::string, Want> want;
+  std::mutex m;
+  std::condition_variable cv;
+  std::deque<Want> queue;
+  std::deque<Ready> ready;
+  std::set<std::string> loading, uploading, evict, hidden;
+  uint64_t groupSwaps = 0;
+  std::map<std::string, double> groupSwapMs;
+  std::map<std::string, std::chrono::steady_clock::time_point> requested;
+  std::map<std::string, double> requestToResidentMs, loadMs;
+  uint64_t loads = 0, refused = 0, removed = 0, swaps = 0, cancelled = 0, budgetFrames = 0;
+  double budgetMs = 4.0, lastStepMs = 0, maxStepMs = 0;
+  std::string lastError;
+  bool stop = false;
+  std::thread th, th2;
+  void start() {
+    th = std::thread([this] { loop(); });
+    th2 = std::thread([this] { loop(); });   // two decoders: PNG decode dominates a cell load
+  }
+  void loop() {
+    {
+      for (;;) {
+        Want w;
+        {
+          std::unique_lock<std::mutex> lk(m);
+          cv.wait(lk, [this] { return stop || !queue.empty(); });
+          if (stop) return;
+          w = std::move(queue.front());
+          queue.pop_front();
+        }
+        Ready r;
+        r.want = w;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string err;
+        if (!storm::load_fwd_scene(w.fwd, w.cas, r.scene, err)) r.error = err.empty() ? "refused" : err;
+        r.load_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::lock_guard<std::mutex> lk(m);
+        ready.push_back(std::move(r));
+      }
+    }
+  }
+  ~CellStream() {
+    { std::lock_guard<std::mutex> lk(m); stop = true; }
+    cv.notify_all();
+    if (th.joinable()) th.join();
+    if (th2.joinable()) th2.join();
+  }
+};
+
 volatile std::sig_atomic_t gStop = 0;
 void on_signal(int) { gStop = 1; }
 
@@ -531,8 +611,19 @@ int main(int argc, char **argv) {
     // Ω-XXIV resource-aware scheduling: while the camera is settled and a refinement backend is
     // rendering this exact view on the same GPU, Storm presents at 15 fps instead of 60 (the
     // frames are identical); full rate resumes on the first frame after any control change.
+    // Ω-XXV: the idle is interruptible. Ω-XXIV slept a whole 66.7 ms period, so the first frame
+    // after the user touched the camera could start up to 66 ms late (input latency, not GPU
+    // contention, was the cost of the 15 fps idle). Now the sleep polls the control file every
+    // 2 ms and the frame loop restarts at once when it changes.
     bool yieldGpu = false;
-    uint64_t yieldedFrames = 0;
+    uint64_t yieldedFrames = 0, idleWakeups = 0;
+    auto lastControlChange = std::chrono::steady_clock::now();
+    uint64_t controlStampRead = 0;
+    auto controlStamp = [&]() -> uint64_t {
+      struct stat st{};
+      if (::stat((out / "context.json").c_str(), &st) != 0) return 0;
+      return uint64_t(st.st_mtimespec.tv_sec) * 1000000000ull + uint64_t(st.st_mtimespec.tv_nsec) + (uint64_t(st.st_size) << 1);
+    };
     auto pace = [&]() {
       if (uncapped) return;
       const auto period = std::chrono::nanoseconds(yieldGpu ? 66666667 : 16666667);
@@ -540,7 +631,13 @@ int main(int argc, char **argv) {
       nextFrame += period;
       const auto now = std::chrono::steady_clock::now();
       if (now > nextFrame + period) nextFrame = now;  // fell behind: resynchronise, never burst
-      std::this_thread::sleep_until(nextFrame);
+      if (!yieldGpu) { std::this_thread::sleep_until(nextFrame); return; }
+      // compare with the control file as it was when this frame read it: a control written
+      // during the frame (before the sleep began) also ends the idle at once
+      while (std::chrono::steady_clock::now() < nextFrame) {
+        if (controlStamp() != controlStampRead) { idleWakeups++; nextFrame = std::chrono::steady_clock::now(); break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
     };
     if (hidden) {
       int n = 0;
@@ -556,6 +653,10 @@ int main(int argc, char **argv) {
       save(out / "transport.json", transport.discovery());
     }
     storm::SceneContexts contexts(renderer);
+    CellStream cells;
+    cells.start();
+    if (const char *b = std::getenv("FINALVERSE_STORM_CELL_BUDGET_MS")) cells.budgetMs = std::clamp(std::atof(b), .5, 16.0);
+    double lastCellStatus = -1;
     const float lightUnits = std::getenv("FINALVERSE_STORM_LIGHT_UNITS") ? float(std::atof(std::getenv("FINALVERSE_STORM_LIGHT_UNITS"))) : 1.6f;
     contexts.set_light_units(lightUnits);  // Ω-XXIII: glTF candela -> Storm HDR light units (calibrated on the lantern street)
     // Ω-XX Genesis runtime: worker-thread generation, frame-budgeted uploads, materialisation
@@ -696,6 +797,47 @@ int main(int argc, char **argv) {
     struct Probe { double x, y; float up[3], low[3]; };
     std::vector<Probe> probes;
     std::string probeKey, probeState = "none";
+    // Ω-XXV Cycles-baked irradiance volume: header JSON (digest-pinned) + float32 data (digest-pinned)
+    std::string volumeKey, volumeState = "none";
+    auto loadVolume = [&](const Control &c) {
+      const std::string key = c.photo.volume_path + "|" + c.photo.volume_sha + "|" + std::to_string(c.photo.volume_scale) + "|" + std::to_string(c.sunElevation);
+      if (key == volumeKey) return;
+      volumeKey = key;
+      if (!c.photo.on || c.photo.volume_path.empty()) {
+        if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
+        volumeState = "none";
+        return;
+      }
+      try {
+        const auto raw = read(c.photo.volume_path, 1u << 20);
+        living::require(sha(raw) == c.photo.volume_sha, "lighting volume digest");
+        auto d = living::parse(raw);
+        living::require(living::text(d["schema"]) == "finalverse.reality.lighting-volume/1", "lighting volume schema");
+        const auto &g = d["grid"];
+        float corner[3], cell[3];
+        for (int k = 0; k < 3; k++) { corner[k] = float(g["corner_render"][k].GetDouble()); cell[k] = float(g["cell"][k].GetDouble()); }
+        const uint32_t nx = g["dims"][0].GetUint(), ny = g["dims"][1].GetUint(), nz = g["dims"][2].GetUint();
+        living::require(nx <= 512 && ny <= 64 && nz <= 512, "lighting volume dims");
+        const auto &env = d["environment"]["sun"];
+        const double tol = d["validity"]["sun_tolerance_deg"].GetDouble();
+        living::require(std::abs(env["elevation_deg"].GetDouble() - c.sunElevation) <= tol && std::abs(std::remainder(env["azimuth_deg"].GetDouble() - c.sunAzimuth, 360.0)) <= tol,
+                        "stale lighting volume: sun moved");
+        const std::string dpath = living::text(d["data"]["path"], 1024), dsha = living::text(d["data"]["sha256"]);
+        living::require(fs::path(dpath).is_absolute(), "absolute volume data path");
+        const size_t n = size_t(nx) * ny * nz * 18;
+        const auto bytes = read(dpath, n * 4 + 16);
+        living::require(sha(bytes) == dsha && bytes.size() == n * 4, "volume data digest/size");
+        std::vector<float> data(n);
+        std::memcpy(data.data(), bytes.data(), n * 4);
+        if (!renderer.set_irradiance_volume(corner, cell, nx, ny, nz, data.data(), float(c.photo.volume_scale))) throw std::runtime_error(renderer.error());
+        volumeState = "active (" + std::to_string(nx) + "x" + std::to_string(ny) + "x" + std::to_string(nz) + " ambient cubes)";
+      } catch (const std::exception &e) {
+        if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
+        volumeState = std::string("refused: ") + e.what();
+        refusals++;
+        lastError = volumeState;
+      }
+    };
     auto loadProbes = [&](const Control &c) {
       const std::string key = c.photo.asset_path + "|" + c.photo.asset_sha + "|" + std::to_string(c.photo.asset_scale) + "|" + c.definition + "|" + std::to_string(c.sunElevation);
       if (key == probeKey) return;
@@ -743,7 +885,7 @@ int main(int argc, char **argv) {
       refine.raw = raw;
       auto d = living::parse(raw);
       living::require(living::text(d["schema"]) == "finalverse.storm-refinement/1", "refinement schema");
-      living::keys(d, {"schema", "control_sequence", "definition_sha256", "image", "sha256", "engine", "pass", "samples"}, {"request"});
+      living::keys(d, {"schema", "control_sequence", "definition_sha256", "image", "sha256", "engine", "pass", "samples"}, {"request", "progressive", "compat"});
       Refinement r;
       r.raw = raw;
       r.sequence = living::integer(d["control_sequence"]);
@@ -753,6 +895,7 @@ int main(int argc, char **argv) {
       r.pass = int(living::integer(d["pass"]));
       r.samples = int(living::integer(d["samples"]));
       if (d.HasMember("request")) r.request = living::text(d["request"], 128);
+      if (d.HasMember("progressive")) r.accumulated = living::text(d["progressive"], 32) == "accumulated";
       const std::string img = living::text(d["image"], 1024);
       living::require(fs::path(img).is_absolute(), "absolute refinement image");
       const std::string bytes = read(img, size_t(fvft::kMaxWidth) * fvft::kMaxHeight * 3 + 64);
@@ -781,9 +924,11 @@ int main(int argc, char **argv) {
       // ---------------------------------------------------------- control
       try {
         if (fs::exists(out / "context.json")) {
+          controlStampRead = controlStamp();
           auto raw = read(out / "context.json", 65536, true);
           if (raw != previousControl) {
             previousControl = raw;
+            lastControlChange = Clock::now();
             yieldGpu = false;
             Control c = control(raw);
             // Ω-XXII: the Viewer's quality selector (presentation only)
@@ -1074,6 +1219,7 @@ int main(int argc, char **argv) {
               }
               lookFor = key;
               loadProbes(c);
+              loadVolume(c);
             }
             if (fidelity && preset != environmentFor && !(cinematic && contexts.info(c.context)->axes != "x,y,z")) {
               const auto e0 = Clock::now();
@@ -1271,6 +1417,126 @@ int main(int argc, char **argv) {
           for (int j = 0; j < 3; j++) targetFocus[j] = (b.shown[j] - origin[j]) * unit;
       }
       for (int j = 0; j < 3; j++) focus[j] += (targetFocus[j] - focus[j]) * ca;
+      // ---------------------------------------------------------- Ω-XXV cell streaming
+      try {
+        const fs::path cf = out / "cells.json";
+        if (fs::exists(cf)) {
+          auto raw = read(cf, 1 << 20, true);
+          if (raw != cells.raw) {
+            cells.raw = raw;
+            auto d = living::parse(raw);
+            living::require(living::text(d["schema"]) == "finalverse.storm-cells/1", "cells schema");
+            living::keys(d, {"schema", "revision", "cells"}, {"budget_ms", "note"});
+            cells.revision = living::integer(d["revision"]);
+            if (d.HasMember("budget_ms")) cells.budgetMs = living::number(d["budget_ms"], .5, 16.0);
+            std::map<std::string, CellStream::Want> next;
+            size_t order = 0;
+            living::require(d["cells"].IsArray() && d["cells"].Size() <= 512, "cells array");
+            for (auto &c : d["cells"].GetArray()) {
+              living::keys(c, {"id", "fwd", "cas"}, {"replaces", "maturity", "priority", "group", "entity"});
+              CellStream::Want w;
+              w.id = living::text(c["id"], 120);
+              w.fwd = living::text(c["fwd"], 1024);
+              w.cas = living::text(c["cas"], 1024);
+              living::require(fs::path(w.fwd).is_absolute() && fs::path(w.cas).is_absolute(), "absolute cell paths");
+              if (c.HasMember("replaces")) {
+                living::require(c["replaces"].IsArray() && c["replaces"].Size() <= 64, "replaces");
+                for (auto &r : c["replaces"].GetArray()) w.replaces.push_back(living::text(r, 120));
+              }
+              if (c.HasMember("group")) w.group = living::text(c["group"], 120);
+              w.order = order++;
+              next[w.id] = w;
+            }
+            // what the replacements still need on screen until they are resident
+            std::set<std::string> placeholders;
+            for (auto &[id, w] : next)
+              if (!contexts.overlay_resident(id) || cells.hidden.count(id) || (!w.group.empty() && [&] {
+                    for (auto &[oid, ow] : next) if (ow.group == w.group && (!contexts.overlay_resident(oid) || cells.hidden.count(oid))) return true;
+                    return false; }()))
+                for (auto &r : w.replaces) placeholders.insert(r);
+            std::lock_guard<std::mutex> lk(cells.m);
+            for (auto it = cells.queue.begin(); it != cells.queue.end();)
+              if (!next.count(it->id)) { cells.loading.erase(it->id); it = cells.queue.erase(it); cells.cancelled++; } else ++it;
+            // evictions are spread over frames (a fly-out can drop dozens of cells at once and
+            // destroying thousands of surfaces in one frame stalls it): queued, removed under budget
+            for (auto &id : contexts.overlays())
+              if (!next.count(id) && !placeholders.count(id)) { cells.evict.insert(id); cells.uploading.erase(id); }
+            std::vector<CellStream::Want> fresh;
+            for (auto &[id, w] : next)
+              if (!contexts.overlay_started(id) && !cells.loading.count(id)) fresh.push_back(w);
+            std::sort(fresh.begin(), fresh.end(), [](auto &a, auto &b) { return a.order < b.order; });
+            for (auto &w : fresh) { cells.loading.insert(w.id); cells.requested[w.id] = Clock::now(); cells.queue.push_back(w); }
+            cells.want = std::move(next);
+            cells.cv.notify_all();
+          }
+        }
+      } catch (const std::exception &e) { refusals++; cells.refused++; cells.lastError = std::string("cells refused: ") + e.what(); }
+      {
+        std::deque<CellStream::Ready> got;
+        { std::lock_guard<std::mutex> lk(cells.m); got.swap(cells.ready); }
+        for (auto &r : got) {
+          cells.loading.erase(r.want.id);
+          if (!cells.want.count(r.want.id)) { cells.cancelled++; continue; }
+          if (!r.error.empty()) { cells.refused++; cells.lastError = r.want.id + ": " + r.error; continue; }
+          std::string err;
+          if (contexts.adopt(r.want.id, r.want.fwd, std::move(r.scene), err)) { cells.uploading.insert(r.want.id); cells.loads++; cells.loadMs[r.want.id] = r.load_ms; }
+          else { cells.refused++; cells.lastError = r.want.id + ": " + err; }
+        }
+        const auto s0 = Clock::now();
+        for (auto it = cells.evict.begin(); it != cells.evict.end();) {
+          if (cells.want.count(*it)) { it = cells.evict.erase(it); continue; }   // wanted again: keep it
+          if (std::chrono::duration<double, std::milli>(Clock::now() - s0).count() > cells.budgetMs * .5) break;
+          contexts.overlay_remove(*it);
+          cells.removed++;
+          it = cells.evict.erase(it);
+        }
+        std::vector<std::pair<size_t, std::string>> up;
+        for (auto &id : cells.uploading) up.push_back({cells.want.count(id) ? cells.want[id].order : 1u << 30, id});
+        std::sort(up.begin(), up.end());
+        for (auto &[o, id] : up) {
+          (void)o;
+          const double left = cells.budgetMs - std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+          if (left <= 0) { cells.budgetFrames++; break; }
+          std::string err;
+          if (contexts.overlay_step(id, left, err)) {
+            cells.uploading.erase(id);
+            if (cells.requested.count(id)) cells.requestToResidentMs[id] = std::chrono::duration<double, std::milli>(Clock::now() - cells.requested[id]).count();
+            // Ω-XXV atomic group swap (per-entity replacement = the cell without the entity + the
+            // entity's new representation): members stay hidden until every member is resident,
+            // then all replaced overlays leave and the members appear in the same frame
+            std::vector<std::string> members{id};
+            bool complete = true;
+            if (auto w = cells.want.find(id); w != cells.want.end() && !w->second.group.empty()) {
+              members.clear();
+              for (auto &[wid, ww] : cells.want)
+                if (ww.group == w->second.group) {
+                  members.push_back(wid);
+                  if (!contexts.overlay_resident(wid)) complete = false;
+                }
+              if (!complete) cells.hidden.insert(id);
+            }
+            if (complete) {
+              for (auto &mid : members) {
+                cells.hidden.erase(mid);
+                if (auto w = cells.want.find(mid); w != cells.want.end())
+                  for (auto &r : w->second.replaces)
+                    if (contexts.overlay_started(r)) { contexts.overlay_remove(r); cells.uploading.erase(r); cells.hidden.erase(r); cells.swaps++; }
+              }
+              if (members.size() > 1) { cells.groupSwaps++; if (cells.requested.count(id)) cells.groupSwapMs[cells.want[id].group] = cells.requestToResidentMs[id]; }
+            }
+            // an overlay that is neither wanted nor a placeholder any more goes now
+            for (auto &other : contexts.overlays()) {
+              if (cells.want.count(other)) continue;
+              bool needed = false;
+              for (auto &[wid, ww] : cells.want)
+                if ((!contexts.overlay_resident(wid) || cells.hidden.count(wid)) && std::find(ww.replaces.begin(), ww.replaces.end(), other) != ww.replaces.end()) needed = true;
+              if (!needed) cells.evict.insert(other);
+            }
+          } else if (!err.empty()) { cells.uploading.erase(id); cells.refused++; cells.lastError = id + ": " + err; }
+        }
+        cells.lastStepMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+        cells.maxStepMs = std::max(cells.maxStepMs, cells.lastStepMs);
+      }
       // Presentation rebasing: render space = (x, up, -north) relative to the focus.
       if (auto *surfaces = contexts.surfaces()) {
         size_t surfaceIndex = 0;
@@ -1293,9 +1559,17 @@ int main(int argc, char **argv) {
           renderer.set_transform(s.id, off, sc);
         }
       }
+      {  // Ω-XXV: streamed cells share the context's frame and its focus rebasing
+        const float off[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
+        const float one[] = {1.f, 1.f, 1.f};
+        const float tiny[] = {1e-6f, 1e-6f, 1e-6f};
+        if (cells.hidden.empty()) contexts.for_each_overlay_surface([&](storm::ContextSurface &s) { renderer.set_transform(s.id, off, one); });
+        else contexts.for_each_overlay_surface_id([&](const std::string &oid, storm::ContextSurface &s) { renderer.set_transform(s.id, off, cells.hidden.count(oid) ? tiny : one); });
+      }
       {  // Ω-XXIII: local lights live in the same focus-rebased render space as the surfaces
         const float lo[] = {float(-focus[0]), float(-focus[2]), float(focus[1])};
         renderer.set_local_light_offset(lo);
+        renderer.set_irradiance_volume_offset(lo);   // Ω-XXV: so does the irradiance volume
       }
       if (!probes.empty()) {  // Ω-XXIV: inverse-distance blend of the 4 nearest baked probes at the focus
         std::vector<std::pair<double, size_t>> best;
@@ -1385,7 +1659,20 @@ int main(int argc, char **argv) {
             else refine.valid = false;
           } catch (const std::exception &e) { refine.valid = false; refusals++; lastError = std::string("refinement refused: ") + e.what(); }
           const bool settledNow = (tag.flags & uint32_t(fvft::SETTLED)) && !active.live && !interpolating;
-          yieldGpu = settledNow && fs::exists(out / "refining.json");
+          // Ω-XXV: idle only for the view a backend is actually refining. Ω-XXIV keyed the idle on
+          // the *captured* frame's settled tag, which lags the current control by the readback
+          // pipeline (2 frames): after a camera move Storm kept idling for two 66 ms periods
+          // (measured: 183 ms from control write to the first new frame). Now the idle needs the
+          // current control unchanged for 250 ms and refining.json naming this control sequence.
+          yieldGpu = false;
+          if (!interpolating && !active.live && std::chrono::duration<double>(Clock::now() - lastControlChange).count() > .25) {
+            try {
+              if (fs::exists(out / "refining.json")) {
+                auto rd = living::parse(read(out / "refining.json", 4096, true));
+                yieldGpu = rd.HasMember("control_sequence") && rd["control_sequence"].IsUint64() && rd["control_sequence"].GetUint64() == active.sequence;
+              }
+            } catch (const std::exception &) { yieldGpu = false; }
+          }
           const bool compatible = refine.valid && refine.sequence == tag.sequence && refine.definition == active.definition && refine.w == fw && refine.h == fh;
           if (compatible && settledNow) {
             // ramp in over 180 ms from the first compatible frame; later passes replace in place
@@ -1403,7 +1690,10 @@ int main(int argc, char **argv) {
             }
             refine.presented++;
             presentationNow = refine.engine + "-refined";
-            fvft::copy_text(m.backend, sizeof m.backend, (refine.engine == "cycles" ? std::string("Cycles pass ") : std::string("Eevee pass ")) + std::to_string(refine.pass) + " " + std::to_string(refine.samples) + "spp over OGRE Metal");
+            if (refine.accumulated)  // Ω-XXV: "Cycles acc 64spp" = 64 samples merged into this image
+              fvft::copy_text(m.backend, sizeof m.backend, std::string(refine.engine == "cycles" ? "Cycles acc " : "Eevee acc ") + std::to_string(refine.samples) + "spp");
+            else
+              fvft::copy_text(m.backend, sizeof m.backend, (refine.engine == "cycles" ? std::string("Cycles pass ") : std::string("Eevee pass ")) + std::to_string(refine.pass) + " " + std::to_string(refine.samples) + "spp over OGRE Metal");
           } else {
             if (refineBlend > 0 && refine.valid) refine.dropped++;
             refineBlend = 0.0;
@@ -1463,12 +1753,16 @@ int main(int argc, char **argv) {
         w.Key("refinement_pass"); w.Int(refine.pass);
         w.Key("refinement_samples"); w.Int(refine.samples);
         str(w, "refinement_request", refine.request);
+        w.Key("refinement_accumulated"); w.Bool(refine.accumulated);
         w.Key("refined_frames_presented"); w.Uint64(refine.presented);
         w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
         w.Key("blend"); w.Double(refineBlend);
         str(w, "baked_lighting", probeState);
+        str(w, "lighting_volume", volumeState);
         w.Key("yielding_gpu"); w.Bool(yieldGpu);
         w.Key("yielded_frames"); w.Uint64(yieldedFrames);
+        w.Key("idle_wakeups_on_input"); w.Uint64(idleWakeups);
+        str(w, "idle_reason", yieldGpu ? "still view while a refinement backend renders it (frames identical)" : "");
         w.EndObject();
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
@@ -1477,6 +1771,61 @@ int main(int argc, char **argv) {
         }
       }
       frameMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+      if (!cells.raw.empty()) {
+        const double nowC = std::chrono::duration<double>(Clock::now() - started).count();
+        if (nowC - lastCellStatus > .25) {
+          lastCellStatus = nowC;
+          rapidjson::StringBuffer cb;
+          rapidjson::Writer<rapidjson::StringBuffer> cw(cb);
+          const auto &cst = contexts.stats();
+          cw.StartObject();
+          cw.Key("schema"); cw.String("finalverse.storm-cells-status/1");
+          cw.Key("revision"); cw.Uint64(cells.revision);
+          cw.Key("t"); cw.Double(nowC);
+          cw.Key("resident"); cw.StartArray();
+          for (auto &id : contexts.overlays())
+            if (contexts.overlay_resident(id)) cw.String(id.c_str());
+          cw.EndArray();
+          cw.Key("uploading"); cw.StartArray(); for (auto &id : cells.uploading) cw.String(id.c_str()); cw.EndArray();
+          size_t loadingN = 0;
+          { std::lock_guard<std::mutex> lk(cells.m); loadingN = cells.loading.size(); }
+          cw.Key("loading"); cw.Uint64(loadingN);
+          cw.Key("evicting"); cw.Uint64(cells.evict.size());
+          cw.Key("overlay_triangles"); cw.Uint64(cst.overlay_triangles);
+          cw.Key("overlay_surfaces"); cw.Uint64(cst.overlay_surfaces);
+          cw.Key("overlay_lights"); cw.Uint64(cst.overlay_lights);
+          cw.Key("overlay_textures"); cw.Uint64(cst.overlay_textures);
+          cw.Key("loads"); cw.Uint64(cells.loads);
+          cw.Key("removed"); cw.Uint64(cells.removed);
+          cw.Key("swaps"); cw.Uint64(cells.swaps);
+          cw.Key("group_swaps"); cw.Uint64(cells.groupSwaps);
+          cw.Key("hidden_until_group"); cw.Uint64(cells.hidden.size());
+          cw.Key("group_swap_ms"); cw.StartObject();
+          for (auto &[g, v] : cells.groupSwapMs) { cw.Key(g.c_str()); cw.Double(v); }
+          cw.EndObject();
+          cw.Key("cancelled"); cw.Uint64(cells.cancelled);
+          cw.Key("refused"); cw.Uint64(cells.refused);
+          cw.Key("budget_ms"); cw.Double(cells.budgetMs);
+          cw.Key("budget_exhausted_frames"); cw.Uint64(cells.budgetFrames);
+          cw.Key("last_step_ms"); cw.Double(cells.lastStepMs);
+          cw.Key("max_step_ms"); cw.Double(cells.maxStepMs);
+          cw.Key("max_texture_upload_ms"); cw.Double(cst.max_overlay_texture_ms);
+          cw.Key("texture_uploads"); cw.Uint64(cst.overlay_texture_uploads);
+          cw.Key("max_surface_ms"); cw.Double(cst.max_overlay_surface_ms);
+          cw.Key("max_surface_triangles"); cw.Uint64(cst.max_overlay_surface_triangles);
+          cw.Key("request_to_resident_ms"); cw.StartObject();
+          for (auto &[id, v] : cells.requestToResidentMs) { cw.Key(id.c_str()); cw.Double(v); }
+          cw.EndObject();
+          cw.Key("load_ms"); cw.StartObject();
+          for (auto &[id, v] : cells.loadMs) { cw.Key(id.c_str()); cw.Double(v); }
+          cw.EndObject();
+          cw.Key("last_error"); cw.String(cells.lastError.c_str());
+          cw.EndObject();
+          try { save(out / "cells-status.json", {cb.GetString(), cb.GetSize()}); } catch (const std::exception &) {}
+          if (cells.requestToResidentMs.size() > 600) cells.requestToResidentMs.clear();
+          if (cells.loadMs.size() > 600) cells.loadMs.clear();
+        }
+      }
       if (frameMs.size() > 240) frameMs.pop_front();
       if ((!feed.path.empty() || haveContext) && now - lastStatus > .25) {  // Ω-XXIII: FWD contexts report too
         lastStatus = now;
@@ -1558,12 +1907,15 @@ int main(int argc, char **argv) {
         w.Key("refinement_pass"); w.Int(refine.pass);
         w.Key("refinement_samples"); w.Int(refine.samples);
         str(w, "refinement_request", refine.request);
+        w.Key("refinement_accumulated"); w.Bool(refine.accumulated);
         w.Key("refined_frames_presented"); w.Uint64(refine.presented);
         w.Key("refinements_dropped_on_motion"); w.Uint64(refine.dropped);
         w.Key("blend"); w.Double(refineBlend);
         str(w, "baked_lighting", probeState);
+        str(w, "lighting_volume", volumeState);
         w.Key("yielding_gpu"); w.Bool(yieldGpu);
         w.Key("yielded_frames"); w.Uint64(yieldedFrames);
+        w.Key("idle_wakeups_on_input"); w.Uint64(idleWakeups);
         w.EndObject();
         w.Key("presentation_only"); w.Bool(true);
         w.EndObject();
