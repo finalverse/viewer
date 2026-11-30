@@ -30,6 +30,8 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <future>
+#include <memory>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -44,7 +46,7 @@ struct RealityRep {
   float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   bool points = false;
   float point_size = 2.f;
-  std::string colour = "captured";
+  std::string colour = "captured", evidenceColour;   // evidence mode may recolour the same cloud (no second copy)
   std::array<float, 3> tint{1.f, 1.f, 1.f};
   uint32_t sh = 3;
   float min_opacity = 0.f;
@@ -52,12 +54,24 @@ struct RealityRep {
   size_t splats = 0;
   struct Box { float c[3], s[3], yaw, col[3]; };
   std::vector<Box> boxes;          // procedural-mesh
+  std::array<float, 3> meshColour{.78f, .8f, .84f};
+  float maxOpacity = 1.f;            // e.g. a reference mesh overlaid on a capture in engineering mode
   std::vector<storm::RenderObjectId> meshes;
   float now = 0.f, target = 0.f;
+  // Ω-XXVI Genesis 5: camera-aware selection and residency for captured representations
+  bool lod = false, stream = false, inRange = true;
+  float lodCentre[3]{}, nearM = 0, prefetchM = 0, evictM = 0;
+  std::string fallbackFor;          // a procedural stand-in shown while the captured one is out of range / not resident
+  std::future<std::shared_ptr<storm::splat::GaussianCloud>> pending;
+  bool loading = false;
+  double lastLoadMs = 0, lastUploadMs = 0;
+  uint64_t loads = 0, evictions = 0, staleUploads = 0;
+  std::chrono::steady_clock::time_point loadStart{};
 };
 
 struct RealityProxy {
   std::string entity, label, cls, state, evidence;
+  std::vector<std::string> modes;   // empty: procedural (solid), engineering / evidence (translucent)
   double confidence = 0;
   float c[3]{}, s[3]{1, 1, 1}, yaw = 0;
   bool collision = false;
@@ -68,7 +82,7 @@ struct RealityProxy {
 
 class RealityScene {
  public:
-  std::string path, id, title, frameId, units, registration, mode = "auto";
+  std::string path, id, title, frameId, units, registration, mode = "auto", effective = "photographic";
   std::array<double, 3> startEye{0, 1.6, 0};
   double startYaw = 0, startPitch = 0, startFov = 60;
   std::vector<RealityRep> reps;
@@ -182,6 +196,7 @@ class RealityScene {
       rep.source = str(v, "source", "");
       rep.accuracy = str(v, "accuracy", "");
       rep.modes = strs(v, "modes");
+      if (v.HasMember("max_opacity")) rep.maxOpacity = std::clamp(float(v["max_opacity"].GetDouble()), .05f, 1.f);
       if (v.HasMember("model")) { auto m = nums(v["model"], 16, "model"); std::copy(m.begin(), m.end(), rep.model); }
       if (rep.type == "gaussian-splat" || rep.type == "point-cloud") {
         std::string fp = str(v, "file");
@@ -192,9 +207,22 @@ class RealityScene {
         rep.points = rep.type == "point-cloud";
         if (v.HasMember("point_size")) rep.point_size = float(v["point_size"].GetDouble());
         rep.colour = str(v, "colour", "captured");
+        rep.evidenceColour = str(v, "evidence_colour", "");
         if (v.HasMember("tint")) { auto t = nums(v["tint"], 3, "tint"); rep.tint = {t[0], t[1], t[2]}; }
         if (v.HasMember("sh")) rep.sh = uint32_t(std::clamp(v["sh"].GetInt(), 0, 3));
         if (v.HasMember("min_opacity")) rep.min_opacity = float(v["min_opacity"].GetDouble());
+        if (v.HasMember("lod")) {
+          const auto &l = v["lod"];
+          auto c = nums(l["centre"], 3, "lod.centre");
+          for (int i = 0; i < 3; ++i) rep.lodCentre[i] = c[size_t(i)];
+          rep.nearM = float(l["near"].GetDouble());
+          rep.prefetchM = l.HasMember("prefetch") ? float(l["prefetch"].GetDouble()) : rep.nearM * 2;
+          rep.evictM = l.HasMember("evict") ? float(l["evict"].GetDouble()) : rep.nearM * 3;
+          rep.lod = true;
+          rep.stream = l.HasMember("stream") && l["stream"].IsBool() && l["stream"].GetBool();
+          need(rep.nearM > 0 && rep.prefetchM >= rep.nearM && rep.evictM >= rep.prefetchM, "lod radii near <= prefetch <= evict");
+        }
+        if (rep.stream) { reps.push_back(std::move(rep)); continue; }   // loaded on demand by update()
         storm::splat::GaussianCloud gc;
         storm::splat::LoadReport lr;
         std::string err;
@@ -215,6 +243,7 @@ class RealityScene {
         need(rep.cloud != 0, rep.id + ": " + r.error());
         rep.splats = gc.size();
       } else if (rep.type == "procedural-mesh") {
+        rep.fallbackFor = str(v, "fallback_for", "");
         need(v.HasMember("boxes") && v["boxes"].IsArray() && v["boxes"].Size() <= 4096, "boxes");
         for (auto &b : v["boxes"].GetArray()) {
           RealityRep::Box bx{};
@@ -232,13 +261,32 @@ class RealityScene {
           rep.meshes.push_back(m);
           rep.boxes.push_back(bx);
         }
+      } else if (rep.type == "mesh") {
+        // reference / designed / photogrammetric triangle mesh (binary little-endian PLY: float x,y,z; uchar-int faces)
+        std::string fp = str(v, "file");
+        auto p = std::filesystem::path(fp).is_absolute() ? std::filesystem::path(fp) : base / fp;
+        rep.file = p.string();
+        if (v.HasMember("colour")) { auto c = nums(v["colour"], 3, "colour"); rep.meshColour = {c[0], c[1], c[2]}; }
+        std::vector<float> pos;
+        std::vector<uint32_t> idx;
+        load_mesh_ply(rep.file, pos, idx);
+        // the mesh lives in its own frame: apply the representation transform on the CPU (Storm surfaces are placed in render space)
+        for (size_t i = 0; i + 2 < pos.size(); i += 3) {
+          const float x = pos[i], y = pos[i + 1], z = pos[i + 2];
+          for (int a = 0; a < 3; ++a) pos[i + size_t(a)] = rep.model[a] * x + rep.model[4 + a] * y + rep.model[8 + a] * z + rep.model[12 + a];
+        }
+        const float col[3] = {rep.meshColour[0], rep.meshColour[1], rep.meshColour[2]};
+        auto m = r.add_surface_shaded(pos.data(), nullptr, pos.size() / 3, idx.data(), idx.size(), col, true, .55f, 0.f, 40.f);
+        need(!(m == storm::RenderObjectId{}), "mesh: " + r.error());
+        r.set_visible(m, false);
+        rep.meshes.push_back(m);
       } else {
         throw std::runtime_error("reality scene: unsupported representation type " + rep.type);
       }
       reps.push_back(std::move(rep));
     }
     if (d.HasMember("proxies")) {
-      need(d["proxies"].IsArray() && d["proxies"].Size() <= 1024, "proxies list");
+      need(d["proxies"].IsArray() && d["proxies"].Size() <= 4096, "proxies list");
       for (auto &v : d["proxies"].GetArray()) {
         RealityProxy p;
         p.entity = str(v, "entity");
@@ -251,6 +299,7 @@ class RealityScene {
         for (int i = 0; i < 3; ++i) { p.c[i] = c[size_t(i)]; p.s[i] = std::max(s[size_t(i)], .01f); }
         p.yaw = v.HasMember("yaw_deg") ? float(v["yaw_deg"].GetDouble() * M_PI / 180) : 0.f;
         p.collision = v.HasMember("collision") && v["collision"].IsBool() && v["collision"].GetBool();
+        p.modes = strs(v, "modes");
         if (v.HasMember("colour")) { auto col = nums(v["colour"], 3, "colour"); for (int i = 0; i < 3; ++i) p.col[i] = col[size_t(i)]; }
         std::vector<float> pos, nrm;
         std::vector<uint32_t> idx;
@@ -266,6 +315,45 @@ class RealityScene {
     set_mode(r, mode, true);
   }
 
+  static void load_mesh_ply(const std::string &file, std::vector<float> &pos, std::vector<uint32_t> &idx) {
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(file, ec);
+    need(!ec && std::filesystem::is_regular_file(st) && std::filesystem::file_size(file) <= (256u << 20), "mesh file (regular, <= 256 MiB)");
+    std::ifstream f(file, std::ios::binary);
+    std::string line, all;
+    size_t nv = 0, nf = 0;
+    int props = 0;
+    bool inVertex = false;
+    while (std::getline(f, line)) {
+      if (line.rfind("element vertex", 0) == 0) { nv = std::stoul(line.substr(15)); inVertex = true; }
+      else if (line.rfind("element face", 0) == 0) { nf = std::stoul(line.substr(13)); inVertex = false; }
+      else if (inVertex && line.rfind("property float", 0) == 0) ++props;
+      else if (line.rfind("property", 0) == 0 && inVertex) need(false, "mesh vertices must be float properties");
+      else if (line == "end_header") break;
+      else if (line.rfind("format", 0) == 0) need(line.find("binary_little_endian") != std::string::npos, "binary little-endian mesh PLY");
+    }
+    need(nv > 0 && nv <= 2000000 && nf > 0 && nf <= 4000000 && props >= 3, "mesh bounds");
+    std::vector<float> vb(nv * size_t(props));
+    f.read(reinterpret_cast<char *>(vb.data()), std::streamsize(vb.size() * 4));
+    need(f.good(), "truncated mesh vertices");
+    pos.resize(nv * 3);
+    for (size_t i = 0; i < nv; ++i)
+      for (int a = 0; a < 3; ++a) {
+        pos[i * 3 + size_t(a)] = vb[i * size_t(props) + size_t(a)];
+        need(std::isfinite(pos[i * 3 + size_t(a)]), "finite mesh vertex");
+      }
+    idx.reserve(nf * 3);
+    for (size_t i = 0; i < nf; ++i) {
+      unsigned char n = 0;
+      f.read(reinterpret_cast<char *>(&n), 1);
+      need(f.good() && n == 3, "triangle faces only");
+      int32_t t[3];
+      f.read(reinterpret_cast<char *>(t), 12);
+      need(f.good(), "truncated mesh faces");
+      for (int a = 0; a < 3; ++a) { need(t[a] >= 0 && size_t(t[a]) < nv, "face index in range"); idx.push_back(uint32_t(t[a])); }
+    }
+  }
+
   static bool serves(const std::vector<std::string> &modes, const std::string &m) {
     return std::find(modes.begin(), modes.end(), m) != modes.end();
   }
@@ -279,8 +367,13 @@ class RealityScene {
       for (auto &rep : reps) photo = photo || (rep.type == "gaussian-splat" && (serves(rep.modes, "auto") || serves(rep.modes, "photographic")));
       eff = photo ? "photographic" : "procedural";
     }
-    for (auto &rep : reps) rep.target = (serves(rep.modes, m) || serves(rep.modes, eff)) ? 1.f : 0.f;
-    for (auto &p : proxies) p.target = eff == "procedural" ? 1.f : eff == "engineering" ? .35f : eff == "evidence" ? .18f : 0.f;
+    effective = eff;
+    retarget();
+    for (auto &p : proxies) {
+      const float explicitLevel = eff == "engineering" ? .35f : eff == "evidence" ? .22f : 1.f;
+      const float level = eff == "procedural" ? 1.f : eff == "engineering" ? .35f : eff == "evidence" ? .22f : 0.f;
+      p.target = p.modes.empty() ? level : (serves(p.modes, m) || serves(p.modes, eff)) ? explicitLevel : 0.f;
+    }
     switchStart = std::chrono::steady_clock::now();
     switching = true;
     if (immediate) {
@@ -290,15 +383,38 @@ class RealityScene {
     apply(r);
   }
 
+  // targets from the mode, the observer's distance (lod) and residency (graceful procedural fallback)
+  void retarget() {
+    for (auto &rep : reps) {
+      const bool modeOk = serves(rep.modes, mode) || serves(rep.modes, effective);
+      rep.target = modeOk && (!rep.lod || rep.inRange) ? 1.f : 0.f;
+    }
+    for (auto &rep : reps) {
+      if (rep.fallbackFor.empty() || rep.target == 0.f) continue;
+      for (auto &prim : reps)
+        if (prim.id == rep.fallbackFor && prim.target > 0.f && prim.cloud) rep.target = 0.f;   // the captured one is resident and shown
+    }
+  }
+
+  void upload(storm::Renderer &r, RealityRep &rep, const storm::splat::GaussianCloud &gc) {
+    storm::SplatCloudOptions o;
+    o.mode = rep.points ? storm::SplatCloudOptions::Mode::Points : storm::SplatCloudOptions::Mode::Splats;
+    o.max_sh_degree = rep.sh;
+    o.opacity = 0.f;
+    rep.cloud = r.add_splat_cloud(gc, rep.model, o);
+    rep.splats = rep.cloud ? gc.size() : 0;
+  }
+
   void apply(storm::Renderer &r) {
     for (auto &rep : reps) {
       if (rep.cloud) {
         storm::SplatCloudOptions o;
         o.mode = rep.points ? storm::SplatCloudOptions::Mode::Points : storm::SplatCloudOptions::Mode::Splats;
-        o.colour = rep.colour == "opacity" ? storm::SplatCloudOptions::Colour::Opacity
-                   : rep.colour == "depth" ? storm::SplatCloudOptions::Colour::Depth
-                   : rep.colour == "uniform" ? storm::SplatCloudOptions::Colour::Uniform
-                                             : storm::SplatCloudOptions::Colour::Captured;
+        const std::string &col = effective == "evidence" && !rep.evidenceColour.empty() ? rep.evidenceColour : rep.colour;
+        o.colour = col == "opacity" ? storm::SplatCloudOptions::Colour::Opacity
+                   : col == "depth" ? storm::SplatCloudOptions::Colour::Depth
+                   : col == "uniform" ? storm::SplatCloudOptions::Colour::Uniform
+                                      : storm::SplatCloudOptions::Colour::Captured;
         for (int i = 0; i < 3; ++i) o.tint[i] = rep.tint[size_t(i)];
         o.point_size_px = rep.point_size;
         o.max_sh_degree = rep.sh;
@@ -308,7 +424,8 @@ class RealityScene {
       }
       for (auto m : rep.meshes) {
         r.set_visible(m, rep.now > .002f);
-        if (rep.now > .002f) r.set_opacity(m, std::clamp(rep.now, .01f, 1.f));
+        const float cap = effective == "engineering" || effective == "evidence" ? rep.maxOpacity : 1.f;
+        if (rep.now > .002f) r.set_opacity(m, std::clamp(std::min(rep.now, cap), .01f, 1.f));
       }
     }
     for (auto &p : proxies) {
@@ -318,8 +435,58 @@ class RealityScene {
   }
 
   // cross-fade toward the targets; returns true while a transition is in progress
-  bool update(storm::Renderer &r, double dt, double fade_s, bool reduced_motion) {
+  bool update(storm::Renderer &r, double dt, double fade_s, bool reduced_motion, const double eye[3] = nullptr, const double vel[3] = nullptr) {
     if (!active) return false;
+    if (eye) {
+      bool changed = false;
+      for (auto &rep : reps) {
+        if (!rep.lod) continue;
+        const double d = std::sqrt(std::pow(eye[0] - rep.lodCentre[0], 2) + std::pow(eye[1] - rep.lodCentre[1], 2) + std::pow(eye[2] - rep.lodCentre[2], 2));
+        double dp = d;
+        if (vel) {   // predictive prefetch: where the observer will be in 1.5 s
+          const double p[3] = {eye[0] + vel[0] * 1.5, eye[1] + vel[1] * 1.5, eye[2] + vel[2] * 1.5};
+          dp = std::sqrt(std::pow(p[0] - rep.lodCentre[0], 2) + std::pow(p[1] - rep.lodCentre[1], 2) + std::pow(p[2] - rep.lodCentre[2], 2));
+        }
+        const bool in = d < rep.nearM;
+        if (in != rep.inRange) { rep.inRange = in; changed = true; }
+        if (rep.stream && !rep.cloud && !rep.loading && std::min(d, dp) < rep.prefetchM) {
+          rep.loading = true;
+          rep.loadStart = std::chrono::steady_clock::now();
+          const std::string file = rep.file, sha = rep.sha256;
+          const float minOp = rep.min_opacity;
+          rep.pending = std::async(std::launch::async, [file, sha, minOp]() -> std::shared_ptr<storm::splat::GaussianCloud> {
+            auto gc = std::make_shared<storm::splat::GaussianCloud>();
+            storm::splat::LoadReport lr;
+            std::string err;
+            if (!storm::splat::load_any(file, *gc, lr, err)) return nullptr;
+            if (!sha.empty() && sha != gc->source_sha256) return nullptr;
+            if (minOp > 0) storm::splat::filter(*gc, minOp);
+            return gc;
+          });
+        }
+        if (rep.loading && rep.pending.valid() && rep.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+          auto gc = rep.pending.get();
+          rep.loading = false;
+          rep.lastLoadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rep.loadStart).count();
+          if (gc) {
+            const auto u0 = std::chrono::steady_clock::now();
+            upload(r, rep, *gc);
+            rep.lastUploadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count();
+            ++rep.loads;
+            if (!rep.inRange) ++rep.staleUploads;   // the observer left before it arrived: resident but not shown
+            changed = true;
+          }
+        }
+        if (rep.stream && rep.cloud && d > rep.evictM && rep.now <= 0.f) {   // bounded residency
+          r.remove_splat_cloud(rep.cloud);
+          rep.cloud = 0;
+          rep.splats = 0;
+          ++rep.evictions;
+          changed = true;
+        }
+      }
+      if (changed) { retarget(); apply(r); }
+    }
     const float step = reduced_motion || fade_s <= 0 ? 1.f : float(dt / fade_s);
     bool moving = false;
     auto go = [&](float &now, float target) {
@@ -484,6 +651,16 @@ class RealityScene {
       w.Key("type"); w.String(rep.type.c_str());
       w.Key("opacity"); w.Double(rep.now);
       w.Key("splats"); w.Uint64(rep.splats);
+      if (rep.lod) {
+        w.Key("in_range"); w.Bool(rep.inRange);
+        w.Key("resident"); w.Bool(rep.cloud != 0);
+        w.Key("loading"); w.Bool(rep.loading);
+        w.Key("loads"); w.Uint64(rep.loads);
+        w.Key("evictions"); w.Uint64(rep.evictions);
+        w.Key("stale_uploads"); w.Uint64(rep.staleUploads);
+        w.Key("last_load_ms"); w.Double(rep.lastLoadMs);
+        w.Key("last_upload_ms"); w.Double(rep.lastUploadMs);
+      }
       w.EndObject();
     }
     w.EndArray();

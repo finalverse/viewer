@@ -1446,7 +1446,10 @@ int main(int argc, char **argv) {
         renderer.set_fov_y(float(realityFov * M_PI / 180));
         renderer.set_clip_distances(.03f, 400.f);
         renderer.set_camera_look_at(eye, tgt, up);
-        const bool fading = reality.update(renderer, dt, active.realityFadeMs / 1000.0, active.reduced_motion);
+        static std::array<double, 3> lastEye = shownEye;
+        const double vel[3] = {(shownEye[0] - lastEye[0]) / std::max(dt, 1e-3), (shownEye[1] - lastEye[1]) / std::max(dt, 1e-3), (shownEye[2] - lastEye[2]) / std::max(dt, 1e-3)};
+        lastEye = shownEye;
+        const bool fading = reality.update(renderer, dt, active.realityFadeMs / 1000.0, active.reduced_motion, shownEye.data(), vel);
         need(renderer.render_frame(dt), renderer.error());
         const bool moving = fading || std::abs(realityYaw - shownYaw) > 1e-3 || std::abs(realityPitch - shownPitch) > 1e-3 ||
                             std::abs(realityEye[0] - shownEye[0]) + std::abs(realityEye[1] - shownEye[1]) + std::abs(realityEye[2] - shownEye[2]) > 1e-3;

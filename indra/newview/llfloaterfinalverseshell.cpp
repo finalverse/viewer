@@ -22,6 +22,7 @@
 #include "llfocusmgr.h"
 #include "llfontgl.h"
 #include "llimage.h"
+#include "llimagejpeg.h"
 #include "lllineeditor.h"
 #include "llnavigationbar.h"
 #include "llpaneltopinfobar.h"
@@ -438,7 +439,7 @@ struct Model
         double measureA[3]{}, measureB[3]{}, measureDist = -1;
         double fps = 0, p95 = 0, sortMs = 0, switchMs = 0, loadMs = 0;
         uint64_t splatsDrawn = 0, splatsResident = 0, staleSort = 0;
-        std::string walkNote;
+        std::string walkNote, photos;
     } reality;
     // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
     struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
@@ -1903,6 +1904,7 @@ struct Engine
     bool navigator2 = false;  // Ω-XXI: the ask bar speaks to the Civilization Navigator 2.0
     void ask(const std::string& text)
     {
+        if (model.reality.active) { realityAsk(text); return; }   // Ω-XXVI typed reality operations
         if (!navigator2 && !creationDir.empty() && creationIntent(text) && !std::regex_search(text, std::regex("\\b(take me|go to|show me|navigate)\\b", std::regex::icase)))
         {
             create(text);
@@ -2645,8 +2647,71 @@ struct Engine
         writeReality(true, nx, ny);
         LL_INFOS("FinalverseShell") << "reality pick ndc=" << fmt(nx, 3) << "," << fmt(ny, 3) << " seq=" << realityPickSeq << LL_ENDL;
     }
+    // Ω-XXVI Infinity reality intelligence: one typed operation per ask (tools/pre/reality_service.py)
+    std::string realityAiDir = std::getenv("FINALVERSE_REALITY_DIR") ? std::getenv("FINALVERSE_REALITY_DIR") : "";
+    std::string realityAiId;
+    void realityAsk(const std::string& text)
+    {
+        model.ai = AiCard{};
+        model.ai.query = text;
+        if (realityAiDir.empty() || !privateDir(realityAiDir + "/requests")) { model.ai.stage = "refused"; model.ai.answer = "No reality intelligence service is configured (FINALVERSE_REALITY_DIR)."; return; }
+        auto& r = model.reality;
+        realityAiId = LLUUID::generateNewID().asString();
+        aiStarted = Clock::now();
+        bj::object req{ { "schema", "finalverse.reality-ask/1" }, { "id", realityAiId }, { "text", text }, { "scene", r.scene }, { "title", r.title }, { "mode", r.mode },
+                        { "units_short", r.units.find("metre") != std::string::npos ? "m" : "units" } };
+        if (r.pick.valid)
+        {
+            req["picked"] = r.pick.label;
+            req["picked_entity"] = r.pick.entity;
+            req["picked_position"] = bj::array{ r.pick.pos[0], r.pick.pos[1], r.pick.pos[2] };
+        }
+        if (r.measurePoints == 2) req["measure_distance"] = r.measureDist;
+        model.ai.id = realityAiId;
+        model.ai.v2 = true;
+        model.ai.stage = "planning";
+        model.ai.title = text;
+        model.ai.message = "Choosing one typed reality operation…";
+        writePrivate(fs::path(realityAiDir) / "requests" / (realityAiId + ".json"), bj::serialize(req));
+        LL_INFOS("FinalverseShell") << "reality ask id=" << realityAiId << " text=" << text << LL_ENDL;
+    }
+    void pollRealityAi()
+    {
+        if (realityAiId.empty() || model.ai.stage != "planning" || model.ai.id != realityAiId) return;
+        const fs::path p = fs::path(realityAiDir) / "answers" / (realityAiId + ".json");
+        if (!fs::exists(p)) return;
+        try
+        {
+            auto j = bj::parse(readSmall(p, 1 << 20)).as_object();
+            auto& c = model.ai;
+            c.operation = str(j, "operation");
+            c.intent = str(j, "rationale");
+            c.authority = str(j, "authority");
+            c.model = str(j, "planner");
+            c.subject = model.reality.title;
+            c.answer = str(j, "answer");
+            c.planSeconds = j.if_contains("seconds") ? num(j.at("seconds")) : 0;
+            if (auto* f = j.if_contains("facts"); f && f->is_array())
+                for (auto& x : f->as_array())
+                    if (x.is_array() && x.as_array().size() == 2) c.facts.push_back({ std::string(x.as_array()[0].as_string()), std::string(x.as_array()[1].as_string()) });
+            c.stage = "done";
+            if (auto* a = j.if_contains("actions"); a && a->is_array())
+                for (auto& x : a->as_array())
+                {
+                    const std::string act = std::string(x.as_string());
+                    c.actions.push_back(act);
+                    if (act.rfind("rmode:", 0) == 0) realityMode(act.substr(6));
+                    else if (act == "measure:on") { model.reality.measuring = true; model.reality.measurePoints = 0; model.reality.measureDist = -1; }
+                    else if (act.rfind("photos:", 0) == 0) model.reality.photos = act.substr(7);
+                }
+            LL_INFOS("FinalverseShell") << "reality answer op=" << c.operation << " planner=" << c.model << " facts=" << c.facts.size() << " seconds=" << fmt(c.planSeconds, 2) << LL_ENDL;
+            fs::remove(p);
+        }
+        catch (...) {}
+    }
     void pollReality()
     {
+        pollRealityAi();
         auto& r = model.reality;
         if (!r.active || frames.empty()) return;
         if (realityPickSeen != realityPickSeq)
@@ -2789,6 +2854,28 @@ struct LLFloaterFinalverseShell::Impl
     LLPointer<LLViewerTexture> image;
     LLPointer<LLImageRaw> staging;
     uint64_t imageFrame = 0;
+    // Ω-XXVI source photographs shown in the reality inspector (decoded once per answer)
+    std::string photoKey;
+    std::vector<std::pair<std::string, LLPointer<LLViewerTexture>>> photoTex;
+    std::vector<std::pair<int, int>> photoSize;
+    void loadPhotos(const std::string& list)
+    {
+        if (list == photoKey) return;
+        photoKey = list;
+        photoTex.clear();
+        photoSize.clear();
+        std::stringstream ss(list);
+        std::string path;
+        while (std::getline(ss, path, ',') && photoTex.size() < 3)
+        {
+            LLPointer<LLImageJPEG> jpg = new LLImageJPEG();
+            if (!jpg->load(path)) continue;
+            LLPointer<LLImageRaw> raw = new LLImageRaw();
+            if (!jpg->decode(raw, 0.0f) || raw->getWidth() <= 0) continue;
+            photoSize.push_back({ raw->getWidth(), raw->getHeight() });
+            photoTex.push_back({ fs::path(path).filename().string(), LLViewerTextureManager::getLocalTexture(raw.get(), false) });
+        }
+    }
     // Measurement (script command `perf`): shell draws and Storm frames presented since the last report.
     uint64_t perfDraws = 0, perfPresented = 0;
     std::deque<double> displayMs, transportMs;  // native: produced -> uploaded / produced -> acquired, last 600 frames
@@ -4437,6 +4524,26 @@ void LLFloaterFinalverseShell::draw()
                     text(clip(lab, 210, 0), cx + 32, y, T.ink2, 0);
                     text(clip(st, cw - 260, 0), cx + 250, y, T.ink3, 0);
                     y -= 19;
+                }
+            }
+        }
+        // source photographs (ShowSourceImages): the evidence behind the captured surface
+        if (!R.photos.empty())
+        {
+            m->loadPhotos(R.photos);
+            if (!m->photoTex.empty())
+            {
+                const S32 tw = compact ? 210 : 260, n = (S32)m->photoTex.size(), gap = 12, total = n * tw + (n - 1) * gap;
+                const S32 th = (S32)(tw * (double)m->photoSize[0].second / std::max(1, m->photoSize[0].first));
+                const S32 l = (W - total) / 2, b = 222, t2 = b + th + 40;
+                panel(l - 14, t2, l + total + 14, b - 12, 14.f, true);
+                text("SOURCE PHOTOGRAPHS", l, t2 - 20, T.authentic, 0, true);
+                for (S32 i = 0; i < n; ++i)
+                {
+                    const S32 x = l + i * (tw + gap);
+                    gGL.color4f(1, 1, 1, 1);
+                    gl_draw_scaled_image(x, b, tw, th, m->photoTex[i].second, LLColor4::white);
+                    text(m->photoTex[i].first, x, b - 2 - 0, T.ink3, 0);
                 }
             }
         }

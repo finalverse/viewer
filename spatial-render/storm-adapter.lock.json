@@ -12,7 +12,7 @@
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "30440440d4d913b16a37633d5b6705e26cf6ca1435df0226a2fb6f757522c0db"
+      "sha256": "a5a0419e56b8c825175bb37d220f673c7122f5e933ae3c76b9cce8f15c7bb2f0"
     },
     {
       "path": "include/storm/fwd_scene.h",
