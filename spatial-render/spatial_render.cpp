@@ -627,6 +627,13 @@ int main(int argc, char **argv) {
     need(renderer.set_quality(profileFor(qualityName)), renderer.error());
     // Ω-XXIII: V3 street representations carry ~1.7 M triangles in ~1.4 k PBR surfaces.
     need(renderer.set_budget(16384, 4000000), renderer.error());
+    {
+      // Ω-XXVI interactive splat ordering: wait at most 3 ms for this frame's sort, else draw with the previous
+      // frame's order (same cloud layout only; counted as stale-order frames). FINALVERSE_SPLAT_SORT_WAIT_MS overrides.
+      storm::SplatSettings ss;
+      ss.sort_wait_ms = uint32_t(std::clamp(std::atoi(std::getenv("FINALVERSE_SPLAT_SORT_WAIT_MS") ? std::getenv("FINALVERSE_SPLAT_SORT_WAIT_MS") : "3"), 0, 1000));
+      need(renderer.set_splat_settings(ss), renderer.error());
+    }
     const uint32_t captureLatency = uint32_t(std::clamp(std::atoi(std::getenv("FINALVERSE_STORM_CAPTURE_LATENCY") ? std::getenv("FINALVERSE_STORM_CAPTURE_LATENCY") : "2"), 0, 2));
     need(renderer.set_capture_latency(captureLatency), renderer.error());
     auto qualityCode = [](const std::string &n) { return n == "cinematic" ? 1u : n == "high" ? 2u : n == "balanced" ? 3u : n == "performance" ? 4u : 0u; };

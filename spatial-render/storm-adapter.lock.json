@@ -3,7 +3,7 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVI local candidate: native Metal Gaussian splat pass, free camera, splat picking)",
-  "frozen_source_commit": "6fe3502d9b23e806d2ee1305a0c444808da33160",
+  "frozen_source_commit": "d1631e4eb220c2a41a105f4a3ae0b44212f99bd8",
   "source_status": "local \u03a9-XXVI candidate on feat/omega-xxvi-storm-20261130; not an accepted Storm release",
   "files": [
     {
@@ -108,11 +108,11 @@
     },
     {
       "path": "media/storm/Metal/StormSplat.metal",
-      "sha256": "0fcf500e36612650738acdffede354a3644ba15ff49b36d2218a2ffd3da3a2d1"
+      "sha256": "5345eed79fdfd31beab25c49a647124beaaad39909b0a8bb6f28a5ac4a05a6f3"
     },
     {
       "path": "src/render/splat_metal.mm",
-      "sha256": "9dede9fb7b20d726740c7a7bf3492d3839af388ea840639f7469bd430ee20ad3"
+      "sha256": "cc497d1afadd9c9823c371c844cd1c554385edccc2f64836ede7db99df715791"
     },
     {
       "path": "src/render/splat_pass.h",
@@ -134,7 +134,7 @@
   "ogre_archives": [
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreMainStatic.a",
-      "sha256": "e50c2885d06e712ac7ba0abd2abdc79182f4f4fe8e831223801125308933083f"
+      "sha256": "7542d4956624f58eea9d0bc211bcb719684e45b7feb6f6f2291dd681546b696d"
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libOgreHlmsPbsStatic.a",
@@ -146,7 +146,7 @@
     },
     {
       "path": "third_party/ogre-next/lib/macosx/libRenderSystem_MetalStatic.a",
-      "sha256": "92aa141b505521ded195f1ddc4c6de57c6444fd9eb4ba7a33e1a26479872e92d"
+      "sha256": "0db42ffb3bae174c04044297416320106f6f98d88ae3e88d5d1ff1a63840a2d3"
     },
     {
       "path": "third_party/ogre-next/include/OgreBuildSettings.h",

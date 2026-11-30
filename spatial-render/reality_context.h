@@ -554,7 +554,7 @@ class RealityScene {
     float proxyT = 1e9f;
     for (size_t i = 0; i < proxies.size(); ++i) {
       float t;
-      if (proxies[i].now > .05f && ray_box(o, d, proxies[i], t) && t < proxyT) { proxyT = t; proxyHit = int(i); }
+      if (proxies[i].now > .05f && proxies[i].cls != "collision-proxy" && ray_box(o, d, proxies[i], t) && t < proxyT) { proxyT = t; proxyHit = int(i); }
     }
     float pos[3];
     std::string source;
@@ -568,7 +568,7 @@ class RealityScene {
       proxyHit = -1;
       float best = 1e9f;
       for (size_t i = 0; i < proxies.size(); ++i)
-        if (inside(pos, proxies[i], .05f)) {
+        if (proxies[i].cls != "collision-proxy" && inside(pos, proxies[i], .05f)) {   // collision cells are not semantic associations
           const float vol = proxies[i].s[0] * proxies[i].s[1] * proxies[i].s[2];
           if (vol < best) { best = vol; proxyHit = int(i); }
         }

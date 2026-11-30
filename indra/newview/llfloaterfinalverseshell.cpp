@@ -2569,6 +2569,18 @@ struct Engine
             r.chips = L("captured") + (lic.empty() ? "" : "  ·  " + lic) + "  ·  " +
                       (r.registration == "registered" ? L("registered") : r.registration == "approximately-registered" ? L("approx") : L("unregistered")) +
                       (photos.empty() ? "" : "  ·  " + photos);
+            // never start inside a collision proxy: search rings around the start for a free spot
+            if (realityBlocked(r.eye[0], r.eye[1], r.eye[2]))
+                for (int ring = 1; ring <= 40; ++ring)
+                {
+                    bool placed = false;
+                    for (int k = 0; k < 16 && !placed; ++k)
+                    {
+                        const double a = k * M_PI / 8, x = r.eye[0] + .15 * ring * std::cos(a), z = r.eye[2] + .15 * ring * std::sin(a);
+                        if (!realityBlocked(x, r.eye[1], z)) { r.eye[0] = x; r.eye[2] = z; placed = true; }
+                    }
+                    if (placed) break;
+                }
             r.walkNote = L("walk.hint");
             walking = false;
             model.walking = false;
@@ -2857,13 +2869,14 @@ struct LLFloaterFinalverseShell::Impl
     // Ω-XXVI source photographs shown in the reality inspector (decoded once per answer)
     std::string photoKey;
     std::vector<std::pair<std::string, LLPointer<LLViewerTexture>>> photoTex;
-    std::vector<std::pair<int, int>> photoSize;
+    std::vector<std::pair<int, int>> photoSize, photoPot;
     void loadPhotos(const std::string& list)
     {
         if (list == photoKey) return;
         photoKey = list;
         photoTex.clear();
         photoSize.clear();
+        photoPot.clear();
         std::stringstream ss(list);
         std::string path;
         while (std::getline(ss, path, ',') && photoTex.size() < 3)
@@ -2871,9 +2884,24 @@ struct LLFloaterFinalverseShell::Impl
             LLPointer<LLImageJPEG> jpg = new LLImageJPEG();
             if (!jpg->load(path)) continue;
             LLPointer<LLImageRaw> raw = new LLImageRaw();
-            if (!jpg->decode(raw, 0.0f) || raw->getWidth() <= 0) continue;
-            photoSize.push_back({ raw->getWidth(), raw->getHeight() });
-            photoTex.push_back({ fs::path(path).filename().string(), LLViewerTextureManager::getLocalTexture(raw.get(), false) });
+            if (!jpg->decode(raw, 0.0f) || raw->getWidth() <= 0 || raw->getComponents() < 3) continue;
+            // GL local textures want power-of-two sizes here (as the Ω-XVIII frame fallback does): copy into one
+            const int w = raw->getWidth(), h = raw->getHeight(), c = raw->getComponents();
+            int pw = 1, ph = 1;
+            while (pw < w) pw <<= 1;
+            while (ph < h) ph <<= 1;
+            LLPointer<LLImageRaw> pot = new LLImageRaw(pw, ph, 3);
+            {
+                LLImageDataLock l1(pot);
+                LLImageDataSharedLock l2(raw);
+                std::memset(pot->getData(), 0, size_t(pw) * ph * 3);
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        for (int k = 0; k < 3; ++k) pot->getData()[(size_t(y) * pw + x) * 3 + k] = raw->getData()[(size_t(y) * w + x) * c + k];
+            }
+            photoSize.push_back({ w, h });
+            photoPot.push_back({ pw, ph });
+            photoTex.push_back({ fs::path(path).filename().string(), LLViewerTextureManager::getLocalTexture(pot.get(), false) });
         }
     }
     // Measurement (script command `perf`): shell draws and Storm frames presented since the last report.
@@ -3254,7 +3282,7 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
         if (key == 'N') { e->post([e] { auto& r = e->model.reality; r.measuring = !r.measuring; r.measurePoints = 0; r.measureDist = -1; }); return true; }
         if (key == KEY_ESCAPE)
         {
-            if (m->view->reality.pick.valid || m->view->reality.measuring) { e->post([e] { e->model.reality.pick = {}; e->model.reality.measuring = false; }); return true; }
+            if (m->view->reality.pick.valid || m->view->reality.measuring || !m->view->reality.photos.empty()) { e->post([e] { e->model.reality.pick = {}; e->model.reality.measuring = false; e->model.reality.photos.clear(); }); return true; }
             e->post([e] { e->leaveReality(); });
             return true;
         }
@@ -4533,17 +4561,18 @@ void LLFloaterFinalverseShell::draw()
             m->loadPhotos(R.photos);
             if (!m->photoTex.empty())
             {
-                const S32 tw = compact ? 210 : 260, n = (S32)m->photoTex.size(), gap = 12, total = n * tw + (n - 1) * gap;
+                const S32 tw = compact ? 180 : 220, n = (S32)m->photoTex.size(), gap = 10, total = n * tw + (n - 1) * gap;
                 const S32 th = (S32)(tw * (double)m->photoSize[0].second / std::max(1, m->photoSize[0].first));
-                const S32 l = (W - total) / 2, b = 222, t2 = b + th + 40;
+                const S32 l = (W - total) / 2, t2 = H - 70, b = t2 - 30 - th;
                 panel(l - 14, t2, l + total + 14, b - 12, 14.f, true);
-                text("SOURCE PHOTOGRAPHS", l, t2 - 20, T.authentic, 0, true);
+                text("SOURCE PHOTOGRAPHS · the evidence behind this surface", l, t2 - 20, T.authentic, 0, true);
                 for (S32 i = 0; i < n; ++i)
                 {
                     const S32 x = l + i * (tw + gap);
                     gGL.color4f(1, 1, 1, 1);
-                    gl_draw_scaled_image(x, b, tw, th, m->photoTex[i].second, LLColor4::white);
-                    text(m->photoTex[i].first, x, b - 2 - 0, T.ink3, 0);
+                    const float u1 = (float)m->photoSize[i].first / m->photoPot[i].first, v1 = (float)m->photoSize[i].second / m->photoPot[i].second;
+                    gl_draw_scaled_image(x, b, tw, th, m->photoTex[i].second, LLColor4::white, LLRectf(0.f, v1, u1, 0.f));
+                    text(m->photoTex[i].first, x + 6, b + 6, T.ink, 0);
                 }
             }
         }
@@ -5214,7 +5243,7 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "rpose") eng->post([eng, arg] { auto& r = eng->model.reality; std::istringstream(arg) >> r.eye[0] >> r.eye[1] >> r.eye[2] >> r.yaw >> r.pitch; eng->writeReality(); });
         else if (cmd == "rpick") eng->post([eng, arg] { double px = 0, py = 0; std::istringstream(arg) >> px >> py; eng->realityPick(px, py); });
         else if (cmd == "rmeasure") eng->post([eng, arg] { auto& r = eng->model.reality; r.measuring = arg != "off"; r.measurePoints = 0; r.measureDist = -1; });
-        else if (cmd == "rclear") eng->post([eng] { eng->model.reality.pick = {}; });
+        else if (cmd == "rclear") eng->post([eng] { eng->model.reality.pick = {}; eng->model.reality.photos.clear(); });
         else if (cmd == "rleave") eng->post([eng] { eng->leaveReality(); });
         else if (cmd == "walkstep") eng->post([eng, arg] { double f = 1, s2 = 0; std::istringstream(arg) >> f >> s2; eng->walkStep(f, s2); });
         else if (cmd == "walkturn") eng->post([eng, arg] { eng->walkTurn(std::atof(arg.c_str())); });
