@@ -1591,6 +1591,17 @@ int main(int argc, char **argv) {
           tc.up = std::fabs(fwd[1]) > .995f ? fr.dir_from_render({std::sin(shownYaw), 0, std::cos(shownYaw) * -1.0}) : fr.dir_from_render({0, 1, 0});
           tc.fov_y_rad = realityFov * M_PI / 180;
           tc.width = captureW; tc.height = captureH;
+          {
+            // Ω-XXVII predictive streaming: extrapolate the camera 0.75 s along its current motion (flights included)
+            static sp::Vec3d prevEye = tc.eye, prevTgt = tc.target;
+            const double k = 0.75 / std::max(dt, 1e-3);
+            if (sp::norm(sp::sub(tc.eye, prevEye)) > 1e-3) {
+              tc.has_prediction = true;
+              tc.predicted_eye = sp::add(tc.eye, sp::mul(sp::sub(tc.eye, prevEye), k));
+              tc.predicted_target = sp::add(tc.target, sp::mul(sp::sub(tc.target, prevTgt), k));
+            }
+            prevEye = tc.eye; prevTgt = tc.target;
+          }
           planetFrame = planet->update(tc);
           renderer.set_clip_distances(planetFrame.near_m, planetFrame.far_m);
           renderer.set_camera_look_at(planetFrame.eye, planetFrame.target, planetFrame.up);

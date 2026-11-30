@@ -3,7 +3,7 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVII local candidate: Storm Neural 2 GPU-sorted splat pass, GPU stage profile, geographic contexts under reality scenes)",
-  "frozen_source_commit": "a25a60c4ae29b135832861f2032f78270284b4ad",
+  "frozen_source_commit": "3cf2790ca550c71c8d1b0deee8187d14dfe60e87",
   "source_status": "local \u03a9-XXVII candidate on feat/omega-xxvii-storm-20261130; not an accepted Storm release",
   "files": [
     {
@@ -132,7 +132,7 @@
     },
     {
       "path": "examples/planet/planet_view.cpp",
-      "sha256": "cb45f971432fbbb11b97f0bd92ceeb742ae9e250cdf80b268062bcf8b78ded9e"
+      "sha256": "a2720e710039312ad68f8734d4cd1a1e61a1ee22f8a7cc5a44a4fe5f6b370f6b"
     },
     {
       "path": "include/storm/planet/geodesy.h",
@@ -140,7 +140,7 @@
     },
     {
       "path": "include/storm/planet/terrain.h",
-      "sha256": "f3cf6e80ce1df725df67c0cbf9719353a0bc2461d306079f5916d3e5228ae340"
+      "sha256": "8b7deb5d369685b3d0b6f510153a41fef86e44442821d62e302542b303f722f6"
     },
     {
       "path": "src/planet/geodesy.cpp",
@@ -148,7 +148,7 @@
     },
     {
       "path": "src/planet/terrain.cpp",
-      "sha256": "56e5f49d15c2e4519562920fbaa735573ad8bfe9dfd215f54c5f6592e2b4bdba"
+      "sha256": "0323f31d9ed46db9f919af1bf44a2ea18da9bb2c1862a26b7aedefab4b364743"
     }
   ],
   "ogre_archives": [
