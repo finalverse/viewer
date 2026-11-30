@@ -22,6 +22,7 @@
 #include "llfocusmgr.h"
 #include "llfontgl.h"
 #include "llimage.h"
+#include "llimagejpeg.h"
 #include "lllineeditor.h"
 #include "llnavigationbar.h"
 #include "llpaneltopinfobar.h"
@@ -299,6 +300,39 @@ bool privateDir(const std::string& d)
 std::string str(const bj::value* v, const std::string& fallback = {}) { return v && v->is_string() ? std::string(v->as_string()) : fallback; }
 std::string str(const bj::object& o, const char* k, const std::string& fallback = {}) { return str(o.if_contains(k), fallback); }
 double num(const bj::value& v) { return v.is_double() ? v.as_double() : v.is_int64() ? (double)v.as_int64() : v.is_uint64() ? (double)v.as_uint64() : 0.0; }
+// Ω-XXVI interface strings, prepared for localisation (English, Simplified Chinese).
+// FINALVERSE_LANG=zh (or zh-Hans) selects Chinese; any key without a translation shows English.
+std::string L(const std::string& key)
+{
+    static const bool zh = [] { const char* l = std::getenv("FINALVERSE_LANG"); return l && std::string(l).rfind("zh", 0) == 0; }();
+    static const std::map<std::string, std::pair<std::string, std::string>> table = {
+        { "auto", { "Auto", "自动" } }, { "photographic", { "Photographic", "实景" } }, { "procedural", { "Procedural", "程序化" } },
+        { "engineering", { "Engineering", "工程" } }, { "evidence", { "Evidence", "证据" } },
+        { "mode.auto", { "Best available representation for where you are", "根据位置自动选择最合适的表示" } },
+        { "mode.photographic", { "Captured appearance, shown as captured (never relit)", "采集的真实外观，按原样呈现（不重新打光）" } },
+        { "mode.procedural", { "Editable generated geometry", "可编辑的生成几何" } },
+        { "mode.engineering", { "Measured samples and validated proxies", "测量样本与已验证代理" } },
+        { "mode.evidence", { "Sources, capture coverage and uncertainty", "数据来源、采集覆盖与不确定性" } },
+        { "reality.title", { "PHOTOGRAPHIC REALITY", "实景重建" } },
+        { "captured", { "CAPTURED", "实景采集" } }, { "approx", { "APPROX. REGISTERED", "近似配准" } }, { "registered", { "REGISTERED", "已配准" } },
+        { "unregistered", { "UNREGISTERED", "未配准" } },
+        { "inspector", { "CAPTURED SURFACE", "采集表面" } }, { "surface", { "Surface", "表面" } }, { "entity", { "Entity", "实体" } },
+        { "confidence", { "Association", "关联" } }, { "source", { "Source", "来源" } }, { "licence", { "Licence", "许可" } },
+        { "registration", { "Registration", "配准" } }, { "geometry", { "Geometry", "几何" } }, { "distance", { "Distance", "距离" } },
+        { "alternatives", { "Representations", "可用表示" } },
+        { "measured", { "measured points; splat surface is inferred", "测量点；高斯面为推断" } },
+        { "unassociated", { "Unassociated captured surface", "未关联的采集表面" } },
+        { "proposal", { "proposal", "提案" } }, { "validated", { "validated", "已验证" } },
+        { "walk.hint", { "W/S/A/D walk · drag to look · click to inspect · M representation · N measure · Esc leave", "W/S/A/D 行走 · 拖动环视 · 点击检查 · M 切换表示 · N 测量 · Esc 离开" } },
+        { "measure", { "MEASURE", "测量" } }, { "measure.first", { "Click the first point", "点击第一个点" } }, { "measure.second", { "Click the second point", "点击第二个点" } },
+        { "measure.note", { "Approximate: scale is not surveyed", "近似值：尺度未经测绘验证" } },
+        { "notrelit", { "Captured appearance · not relit", "采集外观 · 未重新打光" } },
+        { "blocked", { "Blocked by a collision proxy", "被碰撞代理阻挡" } },
+    };
+    auto it = table.find(key);
+    if (it == table.end()) return key;
+    return zh ? it->second.second : it->second.first;
+}
 std::string fmt(double v, int digits)
 {
     std::ostringstream s;
@@ -385,6 +419,28 @@ struct AiCard
 };
 struct Model
 {
+    // Ω-XXVI photographic reality context (finalverse.reality-scene/1 through Storm's native splat pass)
+    struct Reality
+    {
+        bool active = false;
+        std::string scene, title, mode = "auto", frame, units, registration, chips, note;
+        std::vector<std::string> modes{ "auto", "photographic", "procedural", "engineering", "evidence" };
+        double eye[3]{}, yaw = 0, pitch = 0, fov = 60;
+        struct Pick
+        {
+            bool valid = false;
+            std::string label, cls, state, entity, surface;
+            double confidence = 0, distance = 0, pos[3]{};
+            std::vector<std::pair<std::string, std::string>> rows;
+            std::vector<std::pair<std::string, std::string>> reps;  // label, state
+        } pick;
+        bool measuring = false;
+        int measurePoints = 0;
+        double measureA[3]{}, measureB[3]{}, measureDist = -1;
+        double fps = 0, p95 = 0, sortMs = 0, switchMs = 0, loadMs = 0;
+        uint64_t splatsDrawn = 0, splatsResident = 0, staleSort = 0;
+        std::string walkNote, photos;
+    } reality;
     // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
     struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
     GeoPick geoPick;
@@ -1848,6 +1904,7 @@ struct Engine
     bool navigator2 = false;  // Ω-XXI: the ask bar speaks to the Civilization Navigator 2.0
     void ask(const std::string& text)
     {
+        if (model.reality.active) { realityAsk(text); return; }   // Ω-XXVI typed reality operations
         if (!navigator2 && !creationDir.empty() && creationIntent(text) && !std::regex_search(text, std::regex("\\b(take me|go to|show me|navigate)\\b", std::regex::icase)))
         {
             create(text);
@@ -2439,6 +2496,314 @@ struct Engine
         catch (const std::exception&) {}
     }
 
+    // ================================================================ Ω-XXVI photographic reality
+    // The Viewer owns the first-person camera and walking collision (against the scene's declared
+    // collision proxies and walk bounds); the Storm renderer owns pixels, picking and representation
+    // cross-fades. Presentation only: nothing here writes world state.
+    struct RealityBox { double c[3], s[3], yaw; bool collision; std::string label; };
+    std::vector<RealityBox> realityBoxes;
+    double realityWalkMin[3]{ -1e9, -1e9, -1e9 }, realityWalkMax[3]{ 1e9, 1e9, 1e9 };
+    uint64_t realityPickSeq = 0, realityPickSeen = 0;
+    Clock::time_point realityLastStatus{};
+    std::string realityDefault = std::getenv("FINALVERSE_REALITY_SCENE") ? std::getenv("FINALVERSE_REALITY_SCENE") : "";
+    void writeReality(bool withPick = false, double nx = 0, double ny = 0)
+    {
+        if (!privateDir(frames)) { toast("Storm renderer directory unavailable"); return; }
+        auto& r = model.reality;
+        bj::object rp{ { "scene", r.scene }, { "mode", r.mode }, { "eye", bj::array{ r.eye[0], r.eye[1], r.eye[2] } }, { "yaw", r.yaw }, { "pitch", r.pitch }, { "fov_deg", r.fov } };
+        if (withPick) rp["pick"] = bj::object{ { "ndc", bj::array{ nx, ny } }, { "sequence", ++realityPickSeq } };
+        bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", "4f9d0c8e-0000-5000-8000-0000000000d4" },
+                        { "kind", "reality" }, { "transition", "none" }, { "reality", rp } };
+        if (reducedMotion) ctl["reduced_motion"] = true;
+        ctl["quality"] = quality;
+        if (!writePrivate(fs::path(frames) / "context.json", bj::serialize(ctl))) toast("context.json write failed");
+    }
+    void goReality(const std::string& path)
+    {
+        const std::string scene = path.empty() || path == "default" ? realityDefault : path;
+        if (scene.empty()) { toast("No captured scene configured (FINALVERSE_REALITY_SCENE)"); return; }
+        try
+        {
+            auto d = bj::parse(readSmall(scene, 4u << 20)).as_object();
+            if (str(d, "schema") != "finalverse.reality-scene/1") { toast("Not a reality scene"); return; }
+            auto& r = model.reality;
+            r = Model::Reality{};
+            r.active = true;
+            r.scene = fs::absolute(scene).string();
+            r.title = str(d, "title", "Captured scene");
+            if (auto* f = d.if_contains("frame"); f && f->is_object())
+            {
+                r.frame = str(f->as_object(), "id");
+                r.units = str(f->as_object(), "units");
+                r.registration = str(f->as_object(), "registration", "unregistered");
+            }
+            r.note = str(d, "note");
+            if (auto* st = d.if_contains("start"); st && st->is_object())
+            {
+                auto& so = st->as_object();
+                if (auto* e = so.if_contains("eye"); e && e->is_array() && e->as_array().size() == 3)
+                    for (int i = 0; i < 3; ++i) r.eye[i] = num(e->as_array()[i]);
+                if (auto* y = so.if_contains("yaw")) r.yaw = num(*y);
+                if (auto* pt = so.if_contains("pitch")) r.pitch = num(*pt);
+                if (auto* fv = so.if_contains("fov_deg")) r.fov = num(*fv);
+            }
+            if (auto* wb = d.if_contains("walk_bounds"); wb && wb->is_object())
+                for (int i = 0; i < 3; ++i) { realityWalkMin[i] = num(wb->as_object().at("min").as_array()[i]); realityWalkMax[i] = num(wb->as_object().at("max").as_array()[i]); }
+            realityBoxes.clear();
+            if (auto* px = d.if_contains("proxies"); px && px->is_array())
+                for (auto& v : px->as_array())
+                {
+                    auto& o = v.as_object();
+                    RealityBox b{};
+                    for (int i = 0; i < 3; ++i) { b.c[i] = num(o.at("centre").as_array()[i]); b.s[i] = num(o.at("size").as_array()[i]); }
+                    b.yaw = o.if_contains("yaw_deg") ? num(o.at("yaw_deg")) * M_PI / 180 : 0;
+                    b.collision = o.if_contains("collision") && o.at("collision").is_bool() && o.at("collision").as_bool();
+                    b.label = str(o, "label");
+                    realityBoxes.push_back(b);
+                }
+            // chips: captured / licence / registration / photos
+            std::string lic, photos;
+            if (auto* reps = d.if_contains("representations"); reps && reps->is_array())
+                for (auto& v : reps->as_array())
+                    if (str(v.as_object(), "type") == "gaussian-splat") { lic = str(v.as_object(), "licence"); photos = str(v.as_object(), "photos"); break; }
+            r.chips = L("captured") + (lic.empty() ? "" : "  ·  " + lic) + "  ·  " +
+                      (r.registration == "registered" ? L("registered") : r.registration == "approximately-registered" ? L("approx") : L("unregistered")) +
+                      (photos.empty() ? "" : "  ·  " + photos);
+            // never start inside a collision proxy: search rings around the start for a free spot
+            if (realityBlocked(r.eye[0], r.eye[1], r.eye[2]))
+                for (int ring = 1; ring <= 40; ++ring)
+                {
+                    bool placed = false;
+                    for (int k = 0; k < 16 && !placed; ++k)
+                    {
+                        const double a = k * M_PI / 8, x = r.eye[0] + .15 * ring * std::cos(a), z = r.eye[2] + .15 * ring * std::sin(a);
+                        if (!realityBlocked(x, r.eye[1], z)) { r.eye[0] = x; r.eye[2] = z; placed = true; }
+                    }
+                    if (placed) break;
+                }
+            r.walkNote = L("walk.hint");
+            walking = false;
+            model.walking = false;
+            model.nativeKind = "reality";
+            model.nativeLabel = r.title;
+            journeyPush(r.title);
+            writeReality();
+            navStart = Clock::now();
+            model.navigating = true;
+            LL_INFOS("FinalverseShell") << "reality enter scene=" << r.scene << " title=" << r.title << LL_ENDL;
+        }
+        catch (const std::exception& e) { toast(std::string("Captured scene refused: ") + e.what()); }
+    }
+    void leaveReality()
+    {
+        if (!model.reality.active) return;
+        model.reality.active = false;
+        model.nativeKind.clear();
+        LL_INFOS("FinalverseShell") << "reality leave" << LL_ENDL;
+        if (!startEntity.empty()) navigate(startEntity);
+    }
+    bool realityBlocked(double x, double y, double z) const
+    {
+        if (x < realityWalkMin[0] || x > realityWalkMax[0] || z < realityWalkMin[2] || z > realityWalkMax[2]) return true;
+        for (auto& b : realityBoxes)
+        {
+            if (!b.collision) continue;
+            const double top = b.c[1] + b.s[1] / 2, bottom = b.c[1] - b.s[1] / 2;
+            // obstacles are proxies whose top is above knee height relative to the eye's floor (eye - 1.6 x scale)
+            if (top - bottom < .02 || bottom > y) continue;
+            const double cy = std::cos(-b.yaw), sy = std::sin(-b.yaw), lx = x - b.c[0], lz = z - b.c[2];
+            const double X = cy * lx + sy * lz, Z = -sy * lx + cy * lz, rad = .22;
+            if (std::abs(X) < b.s[0] / 2 + rad && std::abs(Z) < b.s[2] / 2 + rad) return true;
+        }
+        return false;
+    }
+    void realityMove(double forward, double strafe, double up)
+    {
+        auto& r = model.reality;
+        if (!r.active) return;
+        const double fx = -std::sin(r.yaw), fz = -std::cos(r.yaw), rx = std::cos(r.yaw), rz = -std::sin(r.yaw);
+        const double dx = fx * forward + rx * strafe, dz = fz * forward + rz * strafe;
+        double x = r.eye[0] + dx, z = r.eye[2] + dz;
+        bool slid = false;
+        if (realityBlocked(x, r.eye[1], z))
+        {
+            if (!realityBlocked(r.eye[0] + dx, r.eye[1], r.eye[2])) { x = r.eye[0] + dx; z = r.eye[2]; slid = true; }
+            else if (!realityBlocked(r.eye[0], r.eye[1], r.eye[2] + dz)) { x = r.eye[0]; z = r.eye[2] + dz; slid = true; }
+            else { r.walkNote = L("blocked"); publish(); return; }
+        }
+        r.eye[0] = x;
+        r.eye[2] = z;
+        r.eye[1] = std::clamp(r.eye[1] + up, realityWalkMin[1], realityWalkMax[1]);
+        r.walkNote = slid ? L("blocked") : L("walk.hint");
+        writeReality();
+    }
+    void realityLook(double dyaw, double dpitch)
+    {
+        auto& r = model.reality;
+        if (!r.active) return;
+        r.yaw = std::remainder(r.yaw - dyaw, 2 * M_PI);
+        r.pitch = std::clamp(r.pitch + dpitch, -1.45, 1.45);
+        writeReality();
+    }
+    void realityMode(const std::string& mode)
+    {
+        auto& r = model.reality;
+        if (!r.active || std::find(r.modes.begin(), r.modes.end(), mode) == r.modes.end()) return;
+        r.mode = mode;
+        LL_INFOS("FinalverseShell") << "reality mode " << mode << LL_ENDL;
+        writeReality();
+    }
+    void realityPick(double nx, double ny)
+    {
+        if (!model.reality.active) return;
+        writeReality(true, nx, ny);
+        LL_INFOS("FinalverseShell") << "reality pick ndc=" << fmt(nx, 3) << "," << fmt(ny, 3) << " seq=" << realityPickSeq << LL_ENDL;
+    }
+    // Ω-XXVI Infinity reality intelligence: one typed operation per ask (tools/pre/reality_service.py)
+    std::string realityAiDir = std::getenv("FINALVERSE_REALITY_DIR") ? std::getenv("FINALVERSE_REALITY_DIR") : "";
+    std::string realityAiId;
+    void realityAsk(const std::string& text)
+    {
+        model.ai = AiCard{};
+        model.ai.query = text;
+        if (realityAiDir.empty() || !privateDir(realityAiDir + "/requests")) { model.ai.stage = "refused"; model.ai.answer = "No reality intelligence service is configured (FINALVERSE_REALITY_DIR)."; return; }
+        auto& r = model.reality;
+        realityAiId = LLUUID::generateNewID().asString();
+        aiStarted = Clock::now();
+        bj::object req{ { "schema", "finalverse.reality-ask/1" }, { "id", realityAiId }, { "text", text }, { "scene", r.scene }, { "title", r.title }, { "mode", r.mode },
+                        { "units_short", r.units.find("metre") != std::string::npos ? "m" : "units" } };
+        if (r.pick.valid)
+        {
+            req["picked"] = r.pick.label;
+            req["picked_entity"] = r.pick.entity;
+            req["picked_position"] = bj::array{ r.pick.pos[0], r.pick.pos[1], r.pick.pos[2] };
+        }
+        if (r.measurePoints == 2) req["measure_distance"] = r.measureDist;
+        model.ai.id = realityAiId;
+        model.ai.v2 = true;
+        model.ai.stage = "planning";
+        model.ai.title = text;
+        model.ai.message = "Choosing one typed reality operation…";
+        writePrivate(fs::path(realityAiDir) / "requests" / (realityAiId + ".json"), bj::serialize(req));
+        LL_INFOS("FinalverseShell") << "reality ask id=" << realityAiId << " text=" << text << LL_ENDL;
+    }
+    void pollRealityAi()
+    {
+        if (realityAiId.empty() || model.ai.stage != "planning" || model.ai.id != realityAiId) return;
+        const fs::path p = fs::path(realityAiDir) / "answers" / (realityAiId + ".json");
+        if (!fs::exists(p)) return;
+        try
+        {
+            auto j = bj::parse(readSmall(p, 1 << 20)).as_object();
+            auto& c = model.ai;
+            c.operation = str(j, "operation");
+            c.intent = str(j, "rationale");
+            c.authority = str(j, "authority");
+            c.model = str(j, "planner");
+            c.subject = model.reality.title;
+            c.answer = str(j, "answer");
+            c.planSeconds = j.if_contains("seconds") ? num(j.at("seconds")) : 0;
+            if (auto* f = j.if_contains("facts"); f && f->is_array())
+                for (auto& x : f->as_array())
+                    if (x.is_array() && x.as_array().size() == 2) c.facts.push_back({ std::string(x.as_array()[0].as_string()), std::string(x.as_array()[1].as_string()) });
+            c.stage = "done";
+            if (auto* a = j.if_contains("actions"); a && a->is_array())
+                for (auto& x : a->as_array())
+                {
+                    const std::string act = std::string(x.as_string());
+                    c.actions.push_back(act);
+                    if (act.rfind("rmode:", 0) == 0) realityMode(act.substr(6));
+                    else if (act == "measure:on") { model.reality.measuring = true; model.reality.measurePoints = 0; model.reality.measureDist = -1; }
+                    else if (act.rfind("photos:", 0) == 0) model.reality.photos = act.substr(7);
+                }
+            LL_INFOS("FinalverseShell") << "reality answer op=" << c.operation << " planner=" << c.model << " facts=" << c.facts.size() << " seconds=" << fmt(c.planSeconds, 2) << LL_ENDL;
+            fs::remove(p);
+        }
+        catch (...) {}
+    }
+    void pollReality()
+    {
+        pollRealityAi();
+        auto& r = model.reality;
+        if (!r.active || frames.empty()) return;
+        if (realityPickSeen != realityPickSeq)
+        {
+            try
+            {
+                auto d = bj::parse(readSmall(fs::path(frames) / "reality-pick.json", 1 << 20)).as_object();
+                if (d.if_contains("sequence") && (uint64_t)num(d.at("sequence")) == realityPickSeq)
+                {
+                    realityPickSeen = realityPickSeq;
+                    Model::Reality::Pick pk;
+                    pk.valid = d.if_contains("hit") && d.at("hit").as_bool();
+                    if (pk.valid)
+                    {
+                        for (int i = 0; i < 3; ++i) pk.pos[i] = num(d.at("position").as_array()[i]);
+                        pk.distance = num(d.at("distance"));
+                        pk.label = str(d, "label");
+                        pk.entity = str(d, "entity");
+                        pk.cls = str(d, "class");
+                        pk.state = str(d, "state");
+                        pk.surface = str(d, "surface");
+                        pk.confidence = d.if_contains("confidence") ? num(d.at("confidence")) : 0;
+                        if (pk.entity.empty()) pk.label = L("unassociated");
+                        pk.rows.push_back({ L("surface"), pk.surface == "splat-median-depth" ? "Gaussian field · median depth" : "semantic proxy" });
+                        if (!pk.entity.empty())
+                            pk.rows.push_back({ L("confidence"), fmt(pk.confidence * 100, 0) + "% · " + (pk.state == "validated" ? L("validated") : L("proposal")) });
+                        if (auto* ev = d.if_contains("evidence"); ev && ev->is_string() && !ev->as_string().empty()) pk.rows.push_back({ "Evidence", std::string(ev->as_string()) });
+                        pk.rows.push_back({ L("distance"), fmt(pk.distance, 2) + " " + (r.units.find("metre") != std::string::npos ? "m" : "u") });
+                        if (auto* reps = d.if_contains("representations"); reps && reps->is_array())
+                            for (auto& v : reps->as_array())
+                            {
+                                auto& o = v.as_object();
+                                if (str(o, "type") == "gaussian-splat" && pk.rows.size() < 9)
+                                {
+                                    pk.rows.push_back({ L("source"), str(o, "source") });
+                                    pk.rows.push_back({ L("licence"), str(o, "licence") });
+                                    pk.rows.push_back({ L("geometry"), L("measured") });
+                                }
+                                pk.reps.push_back({ str(o, "label"), str(o, "reality") + (o.if_contains("shown") && o.at("shown").as_bool() ? " · shown" : "") });
+                            }
+                        pk.rows.push_back({ L("registration"), r.registration });
+                        if (r.measuring)
+                        {
+                            if (r.measurePoints != 1) { for (int i = 0; i < 3; ++i) r.measureA[i] = pk.pos[i]; r.measurePoints = 1; r.measureDist = -1; }
+                            else
+                            {
+                                for (int i = 0; i < 3; ++i) r.measureB[i] = pk.pos[i];
+                                r.measurePoints = 2;
+                                r.measureDist = std::sqrt(std::pow(r.measureA[0] - r.measureB[0], 2) + std::pow(r.measureA[1] - r.measureB[1], 2) + std::pow(r.measureA[2] - r.measureB[2], 2));
+                                LL_INFOS("FinalverseShell") << "reality measure distance=" << fmt(r.measureDist, 4) << LL_ENDL;
+                            }
+                        }
+                    }
+                    r.pick = pk;
+                    if (!pk.valid) toast("Nothing captured under the pointer");
+                    LL_INFOS("FinalverseShell") << "reality pick result hit=" << pk.valid << " label=" << pk.label << " entity=" << pk.entity << LL_ENDL;
+                }
+            }
+            catch (...) {}
+        }
+        if (Clock::now() - realityLastStatus > std::chrono::milliseconds(500))
+        {
+            realityLastStatus = Clock::now();
+            try
+            {
+                auto d = bj::parse(readSmall(fs::path(frames) / "reality-status.json", 1 << 20)).as_object();
+                r.fps = num(d.at("fps"));
+                r.p95 = num(d.at("frame_ms_p95"));
+                r.sortMs = num(d.at("sort_ms"));
+                r.switchMs = num(d.at("last_switch_ms"));
+                r.loadMs = num(d.at("load_ms"));
+                r.splatsDrawn = (uint64_t)num(d.at("splats_drawn"));
+                r.splatsResident = (uint64_t)num(d.at("splats_resident"));
+                r.staleSort = (uint64_t)num(d.at("stale_sort_frames"));
+                model.navigating = false;
+            }
+            catch (...) {}
+        }
+    }
+
     void publish()
     {
         auto s = std::make_shared<Model>(model);
@@ -2451,7 +2816,8 @@ struct Engine
     void run()
     {
         connect();
-        if (!startEntity.empty()) navigate(startEntity);
+        if (std::getenv("FINALVERSE_REALITY_START") && std::string(std::getenv("FINALVERSE_REALITY_START")) == "1" && !realityDefault.empty()) goReality(realityDefault);
+        else if (!startEntity.empty()) navigate(startEntity);
         auto lastConnectTry = Clock::now();
         while (!stop)
         {
@@ -2472,6 +2838,7 @@ struct Engine
             pollCreation();
             pollPublisher();
             pollGenesis();
+            pollReality();
             while (!model.toasts.empty() && Clock::now() - model.toasts.front().second > std::chrono::seconds(6)) model.toasts.pop_front();
             publish();
             // The native transport is polled at ~250 Hz so a published frame waits at most ~4 ms.
@@ -2499,6 +2866,44 @@ struct LLFloaterFinalverseShell::Impl
     LLPointer<LLViewerTexture> image;
     LLPointer<LLImageRaw> staging;
     uint64_t imageFrame = 0;
+    // Ω-XXVI source photographs shown in the reality inspector (decoded once per answer)
+    std::string photoKey;
+    std::vector<std::pair<std::string, LLPointer<LLViewerTexture>>> photoTex;
+    std::vector<std::pair<int, int>> photoSize, photoPot;
+    void loadPhotos(const std::string& list)
+    {
+        if (list == photoKey) return;
+        photoKey = list;
+        photoTex.clear();
+        photoSize.clear();
+        photoPot.clear();
+        std::stringstream ss(list);
+        std::string path;
+        while (std::getline(ss, path, ',') && photoTex.size() < 3)
+        {
+            LLPointer<LLImageJPEG> jpg = new LLImageJPEG();
+            if (!jpg->load(path)) continue;
+            LLPointer<LLImageRaw> raw = new LLImageRaw();
+            if (!jpg->decode(raw, 0.0f) || raw->getWidth() <= 0 || raw->getComponents() < 3) continue;
+            // GL local textures want power-of-two sizes here (as the Ω-XVIII frame fallback does): copy into one
+            const int w = raw->getWidth(), h = raw->getHeight(), c = raw->getComponents();
+            int pw = 1, ph = 1;
+            while (pw < w) pw <<= 1;
+            while (ph < h) ph <<= 1;
+            LLPointer<LLImageRaw> pot = new LLImageRaw(pw, ph, 3);
+            {
+                LLImageDataLock l1(pot);
+                LLImageDataSharedLock l2(raw);
+                std::memset(pot->getData(), 0, size_t(pw) * ph * 3);
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        for (int k = 0; k < 3; ++k) pot->getData()[(size_t(y) * pw + x) * 3 + k] = raw->getData()[(size_t(y) * w + x) * c + k];
+            }
+            photoSize.push_back({ w, h });
+            photoPot.push_back({ pw, ph });
+            photoTex.push_back({ fs::path(path).filename().string(), LLViewerTextureManager::getLocalTexture(pot.get(), false) });
+        }
+    }
     // Measurement (script command `perf`): shell draws and Storm frames presented since the last report.
     uint64_t perfDraws = 0, perfPresented = 0;
     std::deque<double> displayMs, transportMs;  // native: produced -> uploaded / produced -> acquired, last 600 frames
@@ -2739,6 +3144,7 @@ void LLFloaterFinalverseShell::pickAt(S32 x, S32 y)
     const double ia = m->nativeW > 0 && m->nativeH > 0 ? double(m->nativeW) / m->nativeH : 16.0 / 9.0, a = double(W) / H;
     const double sx = a > ia ? 1.0 : a / ia, sy = a > ia ? ia / a : 1.0;
     const double nx = (2.0 * x / W - 1) * sx, ny = (2.0 * y / H - 1) * sy;
+    if (m->view && m->view->reality.active) { m->engine->post([e = m->engine.get(), nx, ny] { e->realityPick(nx, ny); }); return; }
     m->engine->post([e = m->engine.get(), nx, ny, ia] { e->pick(nx, ny, ia); });
 }
 bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
@@ -2752,7 +3158,8 @@ bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
             m->dragY = y;
             m->dragMoved = true;
             m->lastCamera = Clock::now();
-            if (mask & (MASK_SHIFT | MASK_ALT)) m->engine->post([e = m->engine.get(), dx, dy] { e->panView(dx, dy); });  // Shift/Option-drag pans
+            if (m->view && m->view->reality.active) m->engine->post([e = m->engine.get(), dx, dy] { e->realityLook(dx * .0045, dy * .0035); });
+            else if (mask & (MASK_SHIFT | MASK_ALT)) m->engine->post([e = m->engine.get(), dx, dy] { e->panView(dx, dy); });  // Shift/Option-drag pans
             else m->engine->post([e = m->engine.get(), dx, dy] { e->camera(dx * .006, dy * .004, 1.0); });
         }
         return true;
@@ -2762,6 +3169,7 @@ bool LLFloaterFinalverseShell::handleHover(S32 x, S32 y, MASK mask)
 bool LLFloaterFinalverseShell::handleDoubleClick(S32 x, S32 y, MASK mask) { return handleMouseDown(x, y, mask); }
 bool LLFloaterFinalverseShell::handleScrollWheel(S32, S32, S32 clicks)
 {
+    if (m->engine && m->view && m->view->reality.active) { m->engine->post([e = m->engine.get(), clicks] { e->realityMove(-.15 * clicks, 0, 0); }); return true; }
     if (m->engine) m->engine->post([e = m->engine.get(), clicks] { e->camera(0, 0, std::pow(1.15, clicks)); });
     return true;
 }
@@ -2852,6 +3260,32 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
         for (auto& h : m->hits)
             if (h.id == m->focusOrder[m->focusIndex]) { h.action(); break; }
         return true;
+    }
+    // Ω-XXVI photographic reality: first-person walk, representation selector, inspection, measurement
+    if (m->view && m->view->reality.active)
+    {
+        const double step = (mask & MASK_SHIFT) ? .6 : .2;
+        static const char* modes[] = { "auto", "photographic", "procedural", "engineering", "evidence" };
+        if (key == 'W' || key == KEY_UP) { e->post([e, step] { e->realityMove(step, 0, 0); }); return true; }
+        if (key == 'S' || key == KEY_DOWN) { e->post([e, step] { e->realityMove(-step, 0, 0); }); return true; }
+        if (key == 'A') { e->post([e, step] { e->realityMove(0, -step, 0); }); return true; }
+        if (key == 'D') { e->post([e, step] { e->realityMove(0, step, 0); }); return true; }
+        if (key == 'Q' || key == KEY_LEFT) { e->post([e] { e->realityLook(-.08, 0); }); return true; }
+        if (key == 'E' || key == KEY_RIGHT) { e->post([e] { e->realityLook(.08, 0); }); return true; }
+        if (key == KEY_PAGE_UP) { e->post([e, step] { e->realityMove(0, 0, step); }); return true; }
+        if (key == KEY_PAGE_DOWN) { e->post([e, step] { e->realityMove(0, 0, -step); }); return true; }
+        if (key == 'M')
+        {
+            e->post([e] { auto& r = e->model.reality; int i = 0; while (i < 5 && r.mode != modes[i]) ++i; e->realityMode(modes[(i + 1) % 5]); });
+            return true;
+        }
+        if (key == 'N') { e->post([e] { auto& r = e->model.reality; r.measuring = !r.measuring; r.measurePoints = 0; r.measureDist = -1; }); return true; }
+        if (key == KEY_ESCAPE)
+        {
+            if (m->view->reality.pick.valid || m->view->reality.measuring || !m->view->reality.photos.empty()) { e->post([e] { e->model.reality.pick = {}; e->model.reality.measuring = false; e->model.reality.photos.clear(); }); return true; }
+            e->post([e] { e->leaveReality(); });
+            return true;
+        }
     }
     if (key == KEY_BACKSPACE) { e->post([e] { e->back(false); }); return true; }
     // Ω-XXII street level: G toggles walking; while walking W/S/A/D move, Q/E and ←/→ turn
@@ -3991,7 +4425,8 @@ void LLFloaterFinalverseShell::draw()
     else if (v->spatialError.size() && !v->spatialUp)
     {
         const std::string l1 = "Spatial service unreachable", l2 = v->spatialError + " · retrying every 2 s";
-        if (nativeImage || fr)
+        if (v->reality.active) {}  // Ω-XXVI: a captured scene is local; the catalog notice would cover the representation dock
+        else if (nativeImage || fr)
         {
             // Ω-XXII world-first: a world is on screen (native contexts render without the
             // spatial service), so the notice stays out of its centre, above the ask bar.
@@ -4047,6 +4482,122 @@ void LLFloaterFinalverseShell::draw()
         };
         S32 bx = button("Show source", cx + 16, "pick-source", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->ask("Show the source for building " + id); }); });
         button("Refine with Blender", bx, "pick-refine", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->nearbyRefinement(0, 0, id); }); });
+    }
+
+    // ================================================================ Ω-XXVI photographic reality HUD
+    if (v->reality.active && !m->hideUi)
+    {
+        const auto& R = v->reality;
+        static const char* modes[] = { "auto", "photographic", "procedural", "engineering", "evidence" };
+        const LLColor4 modeCol[] = { T.accent, T.authentic, T.violet, T.derived, T.demo };
+        // scene card (top-left, under the wordmark)
+        {
+            const S32 l = 24, t = H - 132, w = std::max({ width(R.title, 1, true), width(R.chips, 0), width(L("reality.title"), 0, true) }) + 40;
+            panel(l, t, l + w, t - 78, 14.f, true);
+            dot((F32)l + 20, (F32)t - 18, 3.5f, T.authentic);
+            text(L("reality.title"), l + 30, t - 23, T.authentic, 0, true);
+            text(R.title, l + 16, t - 47, T.ink, 1, true);
+            text(R.chips, l + 16, t - 67, T.ink3, 0);
+        }
+        // representation dock (bottom centre): the world stays the canvas
+        {
+            const S32 segW = compact ? 104 : 126, n = 5, totalW = segW * n, x0 = (W - totalW) / 2, y0 = 192, y1 = 156;
+            panel(x0 - 6, y0 + 6, x0 + totalW + 6, y1 - 6, 21.f, true);
+            for (int i = 0; i < n; ++i)
+            {
+                const S32 l = x0 + i * segW, r = l + segW;
+                const bool sel = R.mode == modes[i];
+                const std::string id = std::string("reality-") + modes[i];
+                if (sel) roundRect(l + 2, y0 - 2, r - 2, y1 + 2, 16.f, alpha(modeCol[i], .2f));
+                if (m->focused(id)) focusRing(LLRect(l + 2, y0 - 2, r - 2, y1 + 2), 15);
+                dot((F32)l + 18, (F32)(y0 + y1) / 2, sel ? 4.5f : 3.f, sel ? modeCol[i] : alpha(modeCol[i], .55f));
+                text(L(modes[i]), l + 30, (y0 + y1) / 2 - 5, sel ? T.ink : T.ink2, 0, sel);
+                m->hit(LLRect(l, y0, r, y1), [eng, mode = std::string(modes[i])] { eng->post([eng, mode] { eng->realityMode(mode); }); }, id);
+            }
+            std::string cap = L("mode." + R.mode);
+            if (R.mode == "photographic" || R.mode == "auto") cap += "  ·  " + L("notrelit");
+            text(cap, W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
+        }
+        // walking hint
+        if (!R.walkNote.empty())
+        {
+            text(R.walkNote, W / 2, 106, R.walkNote == L("blocked") ? T.warn : T.ink3, 0, false, LLFontGL::HCENTER);
+        }
+        // inspector (right): what the user clicked, where it came from, how much to trust it
+        if (R.pick.valid)
+        {
+            const auto& P = R.pick;
+            const S32 cw = 380, cx = W - 20 - cw, cy = H - 92, rows = (S32)P.rows.size(), reps = (S32)P.reps.size();
+            const S32 chh = 92 + rows * 21 + (reps ? 30 + reps * 19 : 0) + 16;
+            panel(cx, cy, cx + cw, cy - chh, 14.f, true);
+            text(L("inspector"), cx + 16, cy - 24, P.entity.empty() ? T.ink3 : T.authentic, 0, true);
+            text(clip(P.label, cw - 32, 1, true), cx + 16, cy - 48, T.ink, 1, true);
+            if (!P.cls.empty()) text(clip(P.cls, cw - 32, 0), cx + 16, cy - 68, T.ink3, 0);
+            S32 y = cy - 94;
+            for (auto& [k, val] : P.rows)
+            {
+                text(k, cx + 16, y, T.ink3, 0);
+                const bool soft = val.find("proposal") != std::string::npos || val.find("提案") != std::string::npos || val.find("approx") != std::string::npos || val.find("inferred") != std::string::npos;
+                text(clip(val, cw - 150, 0), cx + 134, y, soft ? T.demo : T.ink, 0);
+                y -= 21;
+            }
+            if (reps)
+            {
+                y -= 6;
+                text(L("alternatives"), cx + 16, y, T.ink3, 0, true);
+                y -= 21;
+                for (auto& [lab, st] : P.reps)
+                {
+                    dot((F32)cx + 21, (F32)y + 5, 3.f, st.find("shown") != std::string::npos ? T.live : T.ink3);
+                    text(clip(lab, 210, 0), cx + 32, y, T.ink2, 0);
+                    text(clip(st, cw - 260, 0), cx + 250, y, T.ink3, 0);
+                    y -= 19;
+                }
+            }
+        }
+        // source photographs (ShowSourceImages): the evidence behind the captured surface
+        if (!R.photos.empty())
+        {
+            m->loadPhotos(R.photos);
+            if (!m->photoTex.empty())
+            {
+                const S32 tw = compact ? 180 : 220, n = (S32)m->photoTex.size(), gap = 10, total = n * tw + (n - 1) * gap;
+                const S32 th = (S32)(tw * (double)m->photoSize[0].second / std::max(1, m->photoSize[0].first));
+                const S32 l = (W - total) / 2, t2 = H - 70, b = t2 - 30 - th;
+                panel(l - 14, t2, l + total + 14, b - 12, 14.f, true);
+                text("SOURCE PHOTOGRAPHS · the evidence behind this surface", l, t2 - 20, T.authentic, 0, true);
+                for (S32 i = 0; i < n; ++i)
+                {
+                    const S32 x = l + i * (tw + gap);
+                    gGL.color4f(1, 1, 1, 1);
+                    const float u1 = (float)m->photoSize[i].first / m->photoPot[i].first, v1 = (float)m->photoSize[i].second / m->photoPot[i].second;
+                    gl_draw_scaled_image(x, b, tw, th, m->photoTex[i].second, LLColor4::white, LLRectf(0.f, v1, u1, 0.f));
+                    text(m->photoTex[i].first, x + 6, b + 6, T.ink, 0);
+                }
+            }
+        }
+        // measurement
+        if (R.measuring)
+        {
+            const S32 cw = 300, cx = 24, cy = 300;
+            panel(cx, cy, cx + cw, cy - 92, 14.f, true);
+            text(L("measure"), cx + 16, cy - 24, T.accent, 0, true);
+            if (R.measurePoints < 2) text(R.measurePoints == 0 ? L("measure.first") : L("measure.second"), cx + 16, cy - 50, T.ink, 1);
+            else text(fmt(R.measureDist, 3) + " " + (R.units.find("metre") != std::string::npos ? "m" : "units"), cx + 16, cy - 52, T.ink, 2, true);
+            text(L("measure.note"), cx + 16, cy - 78, T.demo, 0);
+        }
+        if (m->diagnostics)
+        {
+            const S32 cw = 300, cx = 24, cy = H - 226;
+            panel(cx, cy, cx + cw, cy - 176, 14.f, true);
+            text("STORM SPLAT PASS", cx + 16, cy - 24, T.derived, 0, true);
+            const std::pair<std::string, std::string> rows[] = {
+                { "Presented", fmt(R.fps, 1) + " fps" }, { "Frame p95", fmt(R.p95, 1) + " ms" },
+                { "Splats drawn", std::to_string(R.splatsDrawn) + " / " + std::to_string(R.splatsResident) }, { "Sort (CPU radix)", fmt(R.sortMs, 2) + " ms" },
+                { "Last switch", fmt(R.switchMs, 0) + " ms" }, { "Stale-order frames", std::to_string(R.staleSort) }, { "Scene load", fmt(R.loadMs, 0) + " ms" } };
+            S32 y = cy - 48;
+            for (auto& [k, val] : rows) { text(k, cx + 16, y, T.ink3, 0); text(val, cx + 160, y, T.ink, 0); y -= 18; }
+        }
     }
 
     // ================================================================ toasts
@@ -4360,7 +4911,7 @@ void LLFloaterFinalverseShell::draw()
     {
         const S32 cardL = 24, cardW = compact ? 300 : 360, cardTop = H - 132;
         auto chip = [&](const std::string& s2, S32 x, S32 y, const LLColor4& col) { const S32 w = width(s2, 0, true) + 16; roundRect(x, y, x + w, y - 20, 10, alpha(col, .18f)); text(s2, x + 8, y - 15, col, 0, true); return x + w + 6; };
-        if (nativeCtx)
+        if (nativeCtx && v->nativeKind != "reality")
         {
             std::vector<std::pair<std::string, std::string>> rows;
             std::string title = v->nativeLabel, badge, kindLabel;
@@ -4684,6 +5235,16 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "engine") eng->post([eng, arg] { eng->setEngine(arg); });
         else if (cmd == "compare") eng->post([eng] { eng->requestComparison(); });
         else if (cmd == "walk") eng->post([eng, arg] { if ((arg == "on") != eng->walking) eng->walkToggle(); });
+        // Ω-XXVI photographic reality
+        else if (cmd == "reality") eng->post([eng, arg] { eng->goReality(arg); });
+        else if (cmd == "rmode") eng->post([eng, arg] { eng->realityMode(arg); });
+        else if (cmd == "rmove") eng->post([eng, arg] { double f = 0, s2 = 0, u = 0; std::istringstream(arg) >> f >> s2 >> u; eng->realityMove(f, s2, u); });
+        else if (cmd == "rlook") eng->post([eng, arg] { double y2 = 0, p2 = 0; std::istringstream(arg) >> y2 >> p2; eng->realityLook(y2, p2); });
+        else if (cmd == "rpose") eng->post([eng, arg] { auto& r = eng->model.reality; std::istringstream(arg) >> r.eye[0] >> r.eye[1] >> r.eye[2] >> r.yaw >> r.pitch; eng->writeReality(); });
+        else if (cmd == "rpick") eng->post([eng, arg] { double px = 0, py = 0; std::istringstream(arg) >> px >> py; eng->realityPick(px, py); });
+        else if (cmd == "rmeasure") eng->post([eng, arg] { auto& r = eng->model.reality; r.measuring = arg != "off"; r.measurePoints = 0; r.measureDist = -1; });
+        else if (cmd == "rclear") eng->post([eng] { eng->model.reality.pick = {}; eng->model.reality.photos.clear(); });
+        else if (cmd == "rleave") eng->post([eng] { eng->leaveReality(); });
         else if (cmd == "walkstep") eng->post([eng, arg] { double f = 1, s2 = 0; std::istringstream(arg) >> f >> s2; eng->walkStep(f, s2); });
         else if (cmd == "walkturn") eng->post([eng, arg] { eng->walkTurn(std::atof(arg.c_str())); });
         else if (cmd == "clickat") { double fx = .5, fy = .5; std::istringstream(arg) >> fx >> fy; pickAt(S32(fx * getRect().getWidth()), S32(fy * getRect().getHeight())); }
