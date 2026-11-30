@@ -718,7 +718,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<storm::planet::PlanetTerrain> planet;
     storm::planet::TerrainFrame planetFrame;
     struct Flight { bool on = false; double t0 = 0, dur = 0; std::array<double, 3> e0{}, e1{}; double y0 = 0, y1 = 0, p0 = 0, p1 = 0; } flight;
-    bool planetContentShown = true;
+    bool planetContentShown = true, planetRingShown = true;
     double planetLightAlt = -1;
     // Ω-XXVII: visibility of the Genesis base under a reality scene. Massing (diagnostic) shows the semantic proxies
     // alone; otherwise generated surfaces wholly inside a capture's suppression radius are hidden (the capture
@@ -1601,11 +1601,20 @@ int main(int argc, char **argv) {
           if (planetLightAlt < 0 || std::fabs(std::log((above + 10) / (planetLightAlt + 10))) > .05) { renderer.apply_atmospheric_lighting(1.f); planetLightAlt = above; }
           // anchor-frame content (district, captures, proxies) only near the ground and never in the far frame
           const bool show = !planetFrame.far_mode && above < reality.planet.showBelow;
-          if (show != planetContentShown) {
-            if (auto *surfaces = contexts.surfaces()) for (auto &sf : *surfaces) renderer.set_visible(sf.id, show);
+          const bool ring = show && above < 450.0;   // the illustrative context ring beyond the mapped tile: street scale only
+          if (show != planetContentShown || ring != planetRingShown) {
+            if (auto *surfaces = contexts.surfaces())
+              for (auto &sf : *surfaces) {
+                float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                for (size_t k = 0; k + 2 < sf.mesh.positions.size(); k += 3)
+                  for (int j = 0; j < 3; j++) { lo[j] = std::min(lo[j], sf.mesh.positions[k + j]); hi[j] = std::max(hi[j], sf.mesh.positions[k + j]); }
+                const bool isRing = lo[0] < -100 || hi[0] > 500 || lo[2] < -500 || hi[2] > 100;
+                renderer.set_visible(sf.id, isRing ? ring : show);
+              }
             if (show) applyBase();
             for (auto &rep : reality.reps) if (rep.cloud) renderer.set_splat_visible(rep.cloud, show);
             planetContentShown = show;
+            planetRingShown = ring;
           }
         } else {
           renderer.set_clip_distances(.03f, reality.base.present ? float(reality.base.far) : 400.f);

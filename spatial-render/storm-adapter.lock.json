@@ -132,7 +132,7 @@
     },
     {
       "path": "examples/planet/planet_view.cpp",
-      "sha256": "86e27160d0e5fa461b8806fc0fd5ccae9c9049c76b6da140ce678a052c7cb7c1"
+      "sha256": "cb45f971432fbbb11b97f0bd92ceeb742ae9e250cdf80b268062bcf8b78ded9e"
     },
     {
       "path": "include/storm/planet/geodesy.h",
