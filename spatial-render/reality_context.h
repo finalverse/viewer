@@ -92,9 +92,20 @@ struct RealityBase {
   double sunElevation = 38.0, sunAzimuth = 135.0, far = 1600.0;
 };
 
+// Ω-XXVII Living Earth: the reality scene's anchor on a planetary terrain (Storm Planetary tile store). The base
+// district and the captures are presented in the anchor's ENU render frame, seated on the terrain; above
+// show_below_m they give way to the measured imagery of the place.
+struct RealityPlanet {
+  bool present = false;
+  std::string store, imageryLayer = "imagery";
+  double lon = 0, lat = 0, showBelow = 2500.0, ssePx = 3.0, sunElevation = 38, sunAzimuth = 150;
+  std::array<double, 4> site{-700, -1100, 1105, 700};
+};
+
 class RealityScene {
  public:
   RealityBase base;
+  RealityPlanet planet;
   size_t baseSuppressed = 0, baseSurfaces = 0;   // Ω-XXVII status: generated surfaces hidden under captures / total
   std::string path, id, title, frameId, units, registration, mode = "auto", effective = "photographic";
   std::array<double, 3> startEye{0, 1.6, 0};
@@ -211,6 +222,22 @@ class RealityScene {
       if (b.HasMember("far_m")) this->base.far = std::clamp(b["far_m"].GetDouble(), 100.0, 20000.0);
       need(!this->base.context.empty() && std::filesystem::path(this->base.fwd).is_absolute() && std::filesystem::path(this->base.cas).is_absolute() &&
                this->base.definition.size() == 64, "base needs context, absolute fwd and cas, definition_sha256");
+    }
+    this->planet = RealityPlanet{};
+    if (d.HasMember("planet")) {
+      const auto &pl = d["planet"];
+      need(pl.IsObject() && pl.HasMember("anchor") && pl["anchor"].IsArray() && pl["anchor"].Size() == 2, "planet anchor [lon, lat]");
+      this->planet.present = true;
+      this->planet.store = str(pl, "store");
+      this->planet.imageryLayer = str(pl, "imagery_layer", "imagery");
+      need(std::filesystem::path(this->planet.store).is_absolute(), "planet store must be absolute");
+      need(this->planet.imageryLayer.find('/') == std::string::npos && this->planet.imageryLayer.find("..") == std::string::npos, "imagery layer name");
+      this->planet.lon = pl["anchor"][0].GetDouble();
+      this->planet.lat = pl["anchor"][1].GetDouble();
+      need(std::fabs(this->planet.lon) <= 180 && std::fabs(this->planet.lat) <= 85, "planet anchor range");
+      if (pl.HasMember("show_below_m")) this->planet.showBelow = std::clamp(pl["show_below_m"].GetDouble(), 50.0, 1e6);
+      if (pl.HasMember("sse_px")) this->planet.ssePx = std::clamp(pl["sse_px"].GetDouble(), 1.0, 16.0);
+      if (pl.HasMember("site")) { auto st4 = nums(pl["site"], 4, "planet site"); for (int i = 0; i < 4; ++i) this->planet.site[size_t(i)] = st4[size_t(i)]; }
     }
     const auto base = std::filesystem::path(file).parent_path();
     need(d.HasMember("representations") && d["representations"].IsArray() && d["representations"].Size() <= 64, "representations list");

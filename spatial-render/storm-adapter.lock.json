@@ -3,16 +3,16 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVII local candidate: Storm Neural 2 GPU-sorted splat pass, GPU stage profile, geographic contexts under reality scenes)",
-  "frozen_source_commit": "2bb4ac72fdd6a6732c18c4fba4601d5fc4241b85",
+  "frozen_source_commit": "a25a60c4ae29b135832861f2032f78270284b4ad",
   "source_status": "local \u03a9-XXVII candidate on feat/omega-xxvii-storm-20261130; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "e42f179c0918fb3de28680c021d2db869db565bdfa38b8872a5c74bcec2d0231"
+      "sha256": "7a6d3eb2a4f6bb4f6e6cc8a0b422d23ae424db570817fea2fe24e84ce9c340ad"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "a5a0419e56b8c825175bb37d220f673c7122f5e933ae3c76b9cce8f15c7bb2f0"
+      "sha256": "8e7e59c67fbbdbbeb7cbf21fe4d2e0fad7dbd05af32a9d7ffc323815f564c726"
     },
     {
       "path": "include/storm/fwd_scene.h",
@@ -32,7 +32,7 @@
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "014d9f7c47bbc0fbc056132ea0c00cb358a90c2fe47f63512a78cfee527a6a04"
+      "sha256": "4b5870851fe85e8b201dcbda8e37d3100e440e88a32e02b250913130b330bda8"
     },
     {
       "path": "world-definition/fwd.lock.json",
@@ -129,6 +129,26 @@
     {
       "path": "media/storm/Metal/StormSplatTrain.metal",
       "sha256": "4f2fb921c35ebb9698209845295b6e34031607f521b7500ae77b54e6158fa0ac"
+    },
+    {
+      "path": "examples/planet/planet_view.cpp",
+      "sha256": "86e27160d0e5fa461b8806fc0fd5ccae9c9049c76b6da140ce678a052c7cb7c1"
+    },
+    {
+      "path": "include/storm/planet/geodesy.h",
+      "sha256": "89d71804c245d3b23a2fbd8f4f3128e7f30f3f1f617ba12c6c5c602e2e043dce"
+    },
+    {
+      "path": "include/storm/planet/terrain.h",
+      "sha256": "f3cf6e80ce1df725df67c0cbf9719353a0bc2461d306079f5916d3e5228ae340"
+    },
+    {
+      "path": "src/planet/geodesy.cpp",
+      "sha256": "18e0dc875a3f0d56f22f144cf738bf15c8b65e26caad7e6c38b3c10220f88a0f"
+    },
+    {
+      "path": "src/planet/terrain.cpp",
+      "sha256": "56e5f49d15c2e4519562920fbaa735573ad8bfe9dfd215f54c5f6592e2b4bdba"
     }
   ],
   "ogre_archives": [

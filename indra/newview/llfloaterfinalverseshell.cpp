@@ -314,6 +314,14 @@ std::string L(const std::string& key)
         { "mode.engineering", { "Measured samples and validated proxies", "测量样本与已验证代理" } },
         { "mode.evidence", { "Sources, capture coverage and uncertainty", "数据来源、采集覆盖与不确定性" } },
         { "reality.title", { "PHOTOGRAPHIC REALITY", "实景重建" } },
+        { "earth.title", { "LIVING EARTH", "实景地球" } },
+        { "earth.above", { "above ground", "离地" } },
+        { "earth.flying", { "flying", "飞行中" } },
+        { "earth.planet", { "Planet", "行星" } },
+        { "earth.region", { "Region", "区域" } },
+        { "earth.metro", { "Metropolis", "都市" } },
+        { "earth.neighborhood", { "Neighborhood", "街区" } },
+        { "earth.street", { "Street", "街道" } },
         { "captured", { "CAPTURED", "实景采集" } }, { "approx", { "APPROX. REGISTERED", "近似配准" } }, { "registered", { "REGISTERED", "已配准" } },
         { "unregistered", { "UNREGISTERED", "未配准" } },
         { "inspector", { "CAPTURED SURFACE", "采集表面" } }, { "surface", { "Surface", "表面" } }, { "entity", { "Entity", "实体" } },
@@ -440,6 +448,12 @@ struct Model
         double fps = 0, p95 = 0, sortMs = 0, switchMs = 0, loadMs = 0;
         uint64_t splatsDrawn = 0, splatsResident = 0, staleSort = 0;
         std::string walkNote, photos;
+        // Ω-XXVII Living Earth: the scene's anchor on the planetary terrain
+        bool planet = false, planetFar = false, contentShown = true, flying = false;
+        double lon = 0, lat = 0, aboveM = 0, planetFps = 0;
+        double flightS = 0;              // one-shot: the next pose write asks the renderer for a flight of this length
+        std::string planetLabel, attribution;
+        uint32_t planetDeepest = 0, planetResident = 0;
     } reality;
     // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
     struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
@@ -2526,6 +2540,7 @@ struct Engine
         if (!privateDir(frames)) { toast("Storm renderer directory unavailable"); return; }
         auto& r = model.reality;
         bj::object rp{ { "scene", r.scene }, { "mode", r.mode }, { "eye", bj::array{ r.eye[0], r.eye[1], r.eye[2] } }, { "yaw", r.yaw }, { "pitch", r.pitch }, { "fov_deg", r.fov } };
+        if (r.flightS > 0) { rp["flight_s"] = r.flightS; r.flightS = 0; }
         if (withPick) rp["pick"] = bj::object{ { "ndc", bj::array{ nx, ny } }, { "sequence", ++realityPickSeq } };
         bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", "4f9d0c8e-0000-5000-8000-0000000000d4" },
                         { "kind", "reality" }, { "transition", "none" }, { "reality", rp } };
@@ -2553,6 +2568,11 @@ struct Engine
                 r.registration = str(f->as_object(), "registration", "unregistered");
             }
             r.note = str(d, "note");
+            if (auto* pl = d.if_contains("planet"); pl && pl->is_object())
+            {
+                r.planet = true;
+                r.planetLabel = str(pl->as_object(), "label", r.title);
+            }
             if (auto* st = d.if_contains("start"); st && st->is_object())
             {
                 auto& so = st->as_object();
@@ -2631,6 +2651,27 @@ struct Engine
             if (std::abs(X) < b.s[0] / 2 + rad && std::abs(Z) < b.s[2] / 2 + rad) return true;
         }
         return false;
+    }
+    // Ω-XXVII: scripted / UI flight to a pose (render frame of the scene anchor; height may reach orbit)
+    void realityFly(double x, double y, double z, double yaw, double pitch, double seconds)
+    {
+        auto& r = model.reality;
+        if (!r.active) return;
+        r.eye[0] = x; r.eye[1] = y; r.eye[2] = z; r.yaw = yaw; r.pitch = pitch;
+        r.flightS = std::clamp(seconds, 0.0, 120.0);
+        LL_INFOS("FinalverseShell") << "reality fly to " << x << "," << y << "," << z << " in " << seconds << " s" << LL_ENDL;
+        writeReality();
+    }
+    // the five scale stops of the Living Earth journey, above the anchor's district centre
+    void realityScaleStop(int stop)
+    {
+        static const double heights[] = { 12000000.0, 120000.0, 12000.0, 1200.0 };
+        if (stop >= 0 && stop < 4)
+        {
+            const double h = heights[stop];
+            realityFly(200, h, -200 + h * .42, 0.0, -1.17, stop == 0 ? 6.0 : 4.0);
+        }
+        else realityFly(66.34, 1.65, -152.96, -1.178, -.05, 4.0);
     }
     void realityMove(double forward, double strafe, double up)
     {
@@ -2816,6 +2857,17 @@ struct Engine
                 model.navigating = false;
             }
             catch (...) {}
+            if (r.planet)
+                try
+                {
+                    auto pd = bj::parse(readSmall(fs::path(frames) / "planet-status.json", 1 << 16)).as_object();
+                    r.lon = num(pd.at("lon")); r.lat = num(pd.at("lat")); r.aboveM = num(pd.at("above_anchor_m"));
+                    r.planetFar = pd.at("far_mode").as_bool(); r.contentShown = pd.at("content_shown").as_bool(); r.flying = pd.at("flight").as_bool();
+                    r.planetDeepest = (uint32_t)num(pd.at("deepest_level")); r.planetResident = (uint32_t)num(pd.at("resident"));
+                    r.planetFps = num(pd.at("fps"));
+                    r.attribution = str(pd, "attribution");
+                }
+                catch (...) {}
         }
     }
 
@@ -4520,16 +4572,51 @@ void LLFloaterFinalverseShell::draw()
         const auto& R = v->reality;
         static const char* modes[] = { "auto", "photographic", "procedural", "engineering", "evidence" };
         const LLColor4 modeCol[] = { T.accent, T.authentic, T.violet, T.derived, T.demo };
+        const bool earthView = R.planet && !R.contentShown;   // Ω-XXVII: above the district, the planet is the representation
         // scene card (top-left, under the wordmark)
         {
-            const S32 l = 24, t = H - 132, w = std::max({ width(R.title, 1, true), width(R.chips, 0), width(L("reality.title"), 0, true) }) + 40;
+            std::string head = L("reality.title"), title = R.title, chips = R.chips;
+            LLColor4 headCol = T.authentic;
+            if (earthView)
+            {
+                auto km = [](double m) { std::ostringstream o; o.setf(std::ios::fixed); if (m >= 10000) { o.precision(0); o << m / 1000 << " km"; } else if (m >= 1000) { o.precision(1); o << m / 1000 << " km"; } else { o.precision(0); o << m << " m"; } return o.str(); };
+                std::ostringstream ll; ll.setf(std::ios::fixed); ll.precision(3);
+                ll << std::fabs(R.lat) << (R.lat >= 0 ? "°N" : "°S") << "  ·  " << std::fabs(R.lon) << (R.lon >= 0 ? "°E" : "°W");
+                head = L("earth.title"); headCol = T.accent;
+                title = R.planetLabel;
+                chips = ll.str() + "  ·  " + km(std::max(R.aboveM, 0.0)) + " " + L("earth.above") + (R.flying ? "  ·  " + L("earth.flying") : "");
+            }
+            const S32 l = 24, t = H - 132, w = std::max({ width(title, 1, true), width(chips, 0), width(head, 0, true) }) + 40;
             panel(l, t, l + w, t - 78, 14.f, true);
-            dot((F32)l + 20, (F32)t - 18, 3.5f, T.authentic);
-            text(L("reality.title"), l + 30, t - 23, T.authentic, 0, true);
-            text(R.title, l + 16, t - 47, T.ink, 1, true);
-            text(R.chips, l + 16, t - 67, T.ink3, 0);
+            dot((F32)l + 20, (F32)t - 18, 3.5f, headCol);
+            text(head, l + 30, t - 23, headCol, 0, true);
+            text(title, l + 16, t - 47, T.ink, 1, true);
+            text(chips, l + 16, t - 67, T.ink3, 0);
+        }
+        // Ω-XXVII scale ladder (right edge): the journey's semantic stops; click to fly there
+        if (R.planet)
+        {
+            static const char* stops[] = { "earth.planet", "earth.region", "earth.metro", "earth.neighborhood", "earth.street" };
+            static const double stopH[] = { 12000000.0, 120000.0, 12000.0, 1200.0, 1.65 };
+            const double la = std::log10(std::max(R.aboveM, 1.0));
+            int cur = 4;
+            for (int i = 0; i < 5; ++i) if (la >= std::log10(stopH[i]) - .5) { cur = i; break; }
+            const S32 rx = W - 40, top = H / 2 + 120, step = 60;
+            for (int i = 0; i < 5; ++i)
+            {
+                const S32 y = top - i * step;
+                if (i < 4) gl_rect_2d(rx - 1, y - 6, rx + 1, y - step + 6, alpha(T.ink3, .35f), true);
+                const bool sel = i == cur;
+                dot((F32)rx, (F32)y, sel ? 6.f : 4.f, sel ? T.accent : alpha(T.ink2, .7f));
+                text(L(stops[i]), rx - 14, y - 5, sel ? T.ink : T.ink3, 0, sel, LLFontGL::RIGHT);
+                const std::string id = std::string("scale-") + std::to_string(i);
+                if (m->focused(id)) focusRing(LLRect(rx - 150, y + 12, rx + 12, y - 12), 10);
+                m->hit(LLRect(rx - 150, y + 14, rx + 14, y - 14), [eng, i] { eng->post([eng, i] { eng->realityScaleStop(i); }); }, id);
+            }
+            if (!R.attribution.empty()) text(R.attribution, 24, 104, alpha(T.ink3, .8f), 0);
         }
         // representation dock (bottom centre): the world stays the canvas
+        if (!earthView)
         {
             const S32 segW = compact ? 104 : 126, n = 5, totalW = segW * n, x0 = (W - totalW) / 2, y0 = 192, y1 = 156;
             panel(x0 - 6, y0 + 6, x0 + totalW + 6, y1 - 6, 21.f, true);
@@ -5270,6 +5357,8 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "rmode") eng->post([eng, arg] { eng->realityMode(arg); });
         else if (cmd == "rmove") eng->post([eng, arg] { double f = 0, s2 = 0, u = 0; std::istringstream(arg) >> f >> s2 >> u; eng->realityMove(f, s2, u); });
         else if (cmd == "rlook") eng->post([eng, arg] { double y2 = 0, p2 = 0; std::istringstream(arg) >> y2 >> p2; eng->realityLook(y2, p2); });
+        else if (cmd == "rfly") eng->post([eng, arg] { double x = 0, y = 0, z = 0, yw = 0, pt = 0, sec = 4; std::istringstream(arg) >> x >> y >> z >> yw >> pt >> sec; eng->realityFly(x, y, z, yw, pt, sec); });
+        else if (cmd == "rscale") eng->post([eng, arg] { eng->realityScaleStop(std::atoi(arg.c_str())); });
         else if (cmd == "rpose") eng->post([eng, arg] { auto& r = eng->model.reality; std::istringstream(arg) >> r.eye[0] >> r.eye[1] >> r.eye[2] >> r.yaw >> r.pitch; eng->writeReality(); });
         else if (cmd == "rpick") eng->post([eng, arg] { double px = 0, py = 0; std::istringstream(arg) >> px >> py; eng->realityPick(px, py); });
         else if (cmd == "rmeasure") eng->post([eng, arg] { auto& r = eng->model.reality; r.measuring = arg != "off"; r.measurePoints = 0; r.measureDist = -1; });
