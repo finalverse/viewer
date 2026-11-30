@@ -2,13 +2,13 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVI local candidate: native Metal Gaussian splat pass, free camera, splat picking)",
-  "frozen_source_commit": "f17f6c23a567dd4a9b8a357bfbb8644d1978608a",
-  "source_status": "local \u03a9-XXVI candidate on feat/omega-xxvi-storm-20261130; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVII local candidate: Storm Neural 2 GPU-sorted splat pass, GPU stage profile, geographic contexts under reality scenes)",
+  "frozen_source_commit": "2bb4ac72fdd6a6732c18c4fba4601d5fc4241b85",
+  "source_status": "local \u03a9-XXVII candidate on feat/omega-xxvii-storm-20261130; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "8ffdc245c6c18af2c8c157b8c74b4d38c6752f23fc68e25999bf5175855b5f93"
+      "sha256": "e42f179c0918fb3de28680c021d2db869db565bdfa38b8872a5c74bcec2d0231"
     },
     {
       "path": "src/render/renderer.cpp",
@@ -100,7 +100,7 @@
     },
     {
       "path": "examples/splat/splat_view.cpp",
-      "sha256": "2ce55927407537c5a18ffc1b4b1bd519cf536269e48086a05da91cf7dd604d1c"
+      "sha256": "3496c0b56151974cf68b0c91afcb22155e0f72bd0cc5f792adc7c37f7750a684"
     },
     {
       "path": "include/storm/splat/gaussian_cloud.h",
@@ -108,11 +108,11 @@
     },
     {
       "path": "media/storm/Metal/StormSplat.metal",
-      "sha256": "5345eed79fdfd31beab25c49a647124beaaad39909b0a8bb6f28a5ac4a05a6f3"
+      "sha256": "7f93e6fcf9364c4c82d87838eae4d20e3a72640c5ef12e726ba0cb7480017d01"
     },
     {
       "path": "src/render/splat_metal.mm",
-      "sha256": "52c3f7634cd8d13c710a4fe2a7dbf0571fd59375e3fcabb68c8f614b842692a2"
+      "sha256": "700a9e4a2afe5bbd258c98128609c36b999ca7b21f811e3292332e514a65b853"
     },
     {
       "path": "src/render/splat_pass.h",
@@ -128,7 +128,7 @@
     },
     {
       "path": "media/storm/Metal/StormSplatTrain.metal",
-      "sha256": "78f8325b978ed9b21840a173dab7f5afcfa7f60f94fde4dd65f9326a29fb1815"
+      "sha256": "4f2fb921c35ebb9698209845295b6e34031607f521b7500ae77b54e6158fa0ac"
     }
   ],
   "ogre_archives": [

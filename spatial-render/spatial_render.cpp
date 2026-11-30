@@ -203,7 +203,7 @@ Control control(const std::string &raw) {
       if (rp.HasMember("mode")) {
         c.realityMode = text(rp["mode"], 16);
         require(c.realityMode == "auto" || c.realityMode == "photographic" || c.realityMode == "procedural" || c.realityMode == "engineering" ||
-                    c.realityMode == "evidence", "reality mode");
+                    c.realityMode == "evidence" || c.realityMode == "massing", "reality mode");
       }
       if (rp.HasMember("eye")) { auto e = point(rp["eye"], 1e6); c.realityEye = {e[0], e[1], e[2]}; c.realityHasEye = true; }
       if (rp.HasMember("yaw")) c.realityYaw = number(rp["yaw"], -100, 100);
@@ -712,6 +712,43 @@ int main(int argc, char **argv) {
     double realityYaw = 0, realityPitch = 0, realityFov = 60;
     uint64_t lastPickSeq = 0;
     double lastRealityStatus = -1;
+    // Ω-XXVII: visibility of the Genesis base under a reality scene. Massing (diagnostic) shows the semantic proxies
+    // alone; otherwise generated surfaces wholly inside a capture's suppression radius are hidden (the capture
+    // represents that place) and everything else is shown.
+    auto applyBase = [&]() {
+      auto *surfaces = contexts.surfaces();
+      if (!surfaces) return;
+      const bool massing = reality.effective == "massing";
+      size_t hidden = 0;
+      for (auto &sf : *surfaces) {
+        if (sf.id == storm::RenderObjectId{}) continue;
+        bool hide = massing;
+        if (!hide) {
+          float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+          for (size_t k = 0; k + 2 < sf.mesh.positions.size(); k += 3)
+            for (int j = 0; j < 3; j++) { lo[j] = std::min(lo[j], sf.mesh.positions[k + j]); hi[j] = std::max(hi[j], sf.mesh.positions[k + j]); }
+          for (auto &rep : reality.reps) {
+            if (rep.suppressRadius <= 0.f || !(living::RealityScene::serves(rep.modes, reality.mode) || living::RealityScene::serves(rep.modes, reality.effective))) continue;
+            bool inside = true;
+            for (float x : {lo[0], hi[0]})
+              for (float z : {lo[2], hi[2]}) inside = inside && std::hypot(x - rep.lodCentre[0], z - rep.lodCentre[2]) <= rep.suppressRadius;
+            if (inside) { hide = true; break; }
+          }
+          if (hide) ++hidden;
+          if (std::getenv("FINALVERSE_REALITY_BASE_DEBUG"))
+            for (auto &rep : reality.reps)
+              if (rep.suppressRadius > 0.f) {
+                const float cx = std::clamp(rep.lodCentre[0], lo[0], hi[0]), cz = std::clamp(rep.lodCentre[2], lo[2], hi[2]);
+                if (std::hypot(cx - rep.lodCentre[0], cz - rep.lodCentre[2]) <= rep.suppressRadius)
+                  std::cerr << "base surface near capture: " << sf.mesh.asset_sha256.substr(0, 10) << " tris " << sf.mesh.indices.size() / 3 << " x[" << lo[0] << "," << hi[0]
+                            << "] y[" << lo[1] << "," << hi[1] << "] z[" << lo[2] << "," << hi[2] << "]" << (hide ? " HIDDEN" : "") << "\n";
+              }
+        }
+        renderer.set_visible(sf.id, !hide);
+      }
+      reality.baseSuppressed = hidden;
+      reality.baseSurfaces = surfaces->size();
+    };
     const std::string earthTexture = std::getenv("FINALVERSE_EARTH_TEXTURE") ? std::getenv("FINALVERSE_EARTH_TEXTURE") : "";
     GenesisFeed feed;
     std::deque<double> frameMs;
@@ -1005,6 +1042,43 @@ int main(int argc, char **argv) {
                 nativeKey = c.nativeKey;
                 switches++;
                 lastSwitchMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+                if (reality.base.present) {
+                  // Ω-XXVII Living Neighborhood: the district's Genesis architecture around the capture, in the same
+                  // ENU frame, under the geographic sun/sky/atmosphere look of the FWD path (presentation only)
+                  const auto definition = read(reality.base.fwd, 1 << 20);
+                  need(sha(definition) == reality.base.definition, "reality base FWD bytes do not match definition_sha256");
+                  std::string e;
+                  need(contexts.load(reality.base.context, reality.base.fwd, reality.base.cas, e), e);
+                  need(contexts.activate(reality.base.context, e), e);
+                  auto st = living::style_for(reality.base.style, false);
+                  st.sun_elevation_deg = reality.base.sunElevation;
+                  st.sun_azimuth_deg = reality.base.sunAzimuth;
+                  st.look.ground_colour[0] = .072f; st.look.ground_colour[1] = .068f; st.look.ground_colour[2] = .062f;
+                  st.look.shadow_desaturate = std::max(st.look.shadow_desaturate, .22f);
+                  st.look.aerial_scale = std::min(st.look.aerial_scale, 1.6f);
+                  st.look.temperature += .05f;
+                  if (st.sun_elevation_deg > 10.0) st.look.exposure_ev += .45f;
+                  st.look.exposure_ev += float(std::clamp((12.0 - st.sun_elevation_deg) / 16.0, 0.0, 1.0) * 1.4);
+                  if (const char *ao = std::getenv("FINALVERSE_STORM_SSAO")) st.look.ambient_occlusion = float(std::clamp(std::atof(ao), 0.0, 1.0));
+                  need(renderer.set_presentation(st.look), renderer.error());
+                  float travel[3];
+                  living::sun_vector(st.sun_elevation_deg, st.sun_azimuth_deg, travel);
+                  renderer.set_sun_direction(travel);
+                  const double centre[3] = {0, -6371000.0, 0};
+                  renderer.set_planet_frame(centre, 6371.0, .001);
+                  renderer.apply_atmospheric_lighting(st.key_intensity);
+                  const float night = float(std::clamp((4.0 - st.sun_elevation_deg) / 8.0, 0.0, 1.0));
+                  renderer.set_physical_light_falloff(false);
+                  renderer.set_local_light_scale(night);
+                  renderer.set_emissive_scale(night);
+                  applyBase();
+                  const bool ok = renderer.set_environment_from_atmosphere();
+                  std::cerr << "FINALVERSE spatial render: reality base " << reality.base.context << " (" << contexts.surfaces()->size() << " surfaces, " << reality.baseSuppressed << " hidden under captures), atmosphere "
+                            << (ok ? "ready" : renderer.error()) << "\n";
+                  environmentFor = "atmosphere";
+                  lookFor.clear();
+                  realityActive = true;
+                } else {
                 // captured appearance is presented as captured: neutral grade, no artistic haze;
                 // procedural/engineering meshes get a soft studio light so they read as models
                 auto st = living::style_for("cinematic", false);
@@ -1020,8 +1094,10 @@ int main(int argc, char **argv) {
                 renderer.set_ambient(amb);
                 if (environmentFor != "studio") { renderer.set_environment(storm::Renderer::Environment::Studio); environmentFor = "studio"; }
                 realityActive = true;
+                }
               } else if (c.realityMode != reality.mode) {
                 reality.set_mode(renderer, c.realityMode, c.reduced_motion);
+                if (reality.base.present) applyBase();
               }
               if (c.realityHasEye) { realityEye = c.realityEye; realityYaw = c.realityYaw; realityPitch = c.realityPitch; realityFov = c.realityFov; }
               if (c.pickSeq && c.pickSeq != lastPickSeq) {
@@ -1034,7 +1110,7 @@ int main(int argc, char **argv) {
               haveContext = true;
               lastError.clear();
             } else if (c.native()) {
-              if (realityActive) { reality.release(renderer); realityActive = false; }
+              if (realityActive) { if (reality.base.present) contexts.release(); reality.release(renderer); realityActive = false; }
               const double nowS = std::chrono::duration<double>(Clock::now() - started).count();
               if (!nativeActive || c.nativeKey != nativeKey || c.context != active.context) {
                 const auto s0 = Clock::now();
@@ -1105,7 +1181,7 @@ int main(int argc, char **argv) {
               lastError.clear();
             } else {
             if (nativeActive) { genesis.clear(); nativeActive = false; nativeKey.clear(); native.kind = living::NativeScene::Kind::None; }
-            if (realityActive) { reality.release(renderer); realityActive = false; nativeKey.clear(); }
+            if (realityActive) { if (reality.base.present) contexts.release(); reality.release(renderer); realityActive = false; nativeKey.clear(); }
             const bool newContext = !haveContext || c.context != active.context;
             if (newContext) {
               const auto s0 = Clock::now();
@@ -1451,7 +1527,7 @@ int main(int argc, char **argv) {
         const float fwd[3] = {float(-std::sin(shownYaw) * std::cos(shownPitch)), float(std::sin(shownPitch)), float(-std::cos(shownYaw) * std::cos(shownPitch))};
         const float tgt[3] = {eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]}, up[3] = {0, 1, 0};
         renderer.set_fov_y(float(realityFov * M_PI / 180));
-        renderer.set_clip_distances(.03f, 400.f);
+        renderer.set_clip_distances(.03f, reality.base.present ? float(reality.base.far) : 400.f);
         renderer.set_camera_look_at(eye, tgt, up);
         static std::array<double, 3> lastEye = shownEye;
         const double vel[3] = {(shownEye[0] - lastEye[0]) / std::max(dt, 1e-3), (shownEye[1] - lastEye[1]) / std::max(dt, 1e-3), (shownEye[2] - lastEye[2]) / std::max(dt, 1e-3)};

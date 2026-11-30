@@ -60,6 +60,8 @@ struct RealityRep {
   float now = 0.f, target = 0.f;
   // Ω-XXVI Genesis 5: camera-aware selection and residency for captured representations
   bool lod = false, stream = false, inRange = true;
+  float suppressRadius = 0.f;       // Ω-XXVII: generated base surfaces wholly inside this radius of lod.centre are hidden
+                                    // while this capture represents the place (captured replaces generated, never merged)
   float lodCentre[3]{}, nearM = 0, prefetchM = 0, evictM = 0;
   std::string fallbackFor;          // a procedural stand-in shown while the captured one is out of range / not resident
   std::future<std::shared_ptr<storm::splat::GaussianCloud>> pending;
@@ -80,8 +82,20 @@ struct RealityProxy {
   float now = 0.f, target = 0.f;
 };
 
+// Ω-XXVII Living Neighborhood: a reality scene may sit inside a Genesis geographic context (the district's
+// procedural architecture, a finalverse world definition in the same ENU frame). Captured representations and
+// semantic proxies are presented over it; the proxies' grey boxes are then a diagnostic ("massing") view, never
+// the default geographic experience.
+struct RealityBase {
+  bool present = false;
+  std::string context, fwd, cas, definition, style = "cinematic", label;
+  double sunElevation = 38.0, sunAzimuth = 135.0, far = 1600.0;
+};
+
 class RealityScene {
  public:
+  RealityBase base;
+  size_t baseSuppressed = 0, baseSurfaces = 0;   // Ω-XXVII status: generated surfaces hidden under captures / total
   std::string path, id, title, frameId, units, registration, mode = "auto", effective = "photographic";
   std::array<double, 3> startEye{0, 1.6, 0};
   double startYaw = 0, startPitch = 0, startFov = 60;
@@ -181,6 +195,23 @@ class RealityScene {
       if (s.HasMember("pitch")) startPitch = s["pitch"].GetDouble();
       if (s.HasMember("fov_deg")) startFov = s["fov_deg"].GetDouble();
     }
+    this->base = RealityBase{};
+    if (d.HasMember("base")) {
+      const auto &b = d["base"];
+      need(b.IsObject(), "base object");
+      this->base.present = true;
+      this->base.context = str(b, "context");
+      this->base.fwd = str(b, "fwd");
+      this->base.cas = str(b, "cas");
+      this->base.definition = str(b, "definition_sha256");
+      this->base.style = str(b, "style", "cinematic");
+      this->base.label = str(b, "label", "Genesis procedural architecture");
+      if (b.HasMember("sun_elevation_deg")) this->base.sunElevation = std::clamp(b["sun_elevation_deg"].GetDouble(), -30.0, 90.0);
+      if (b.HasMember("sun_azimuth_deg")) this->base.sunAzimuth = std::fmod(b["sun_azimuth_deg"].GetDouble() + 720.0, 360.0);
+      if (b.HasMember("far_m")) this->base.far = std::clamp(b["far_m"].GetDouble(), 100.0, 20000.0);
+      need(!this->base.context.empty() && std::filesystem::path(this->base.fwd).is_absolute() && std::filesystem::path(this->base.cas).is_absolute() &&
+               this->base.definition.size() == 64, "base needs context, absolute fwd and cas, definition_sha256");
+    }
     const auto base = std::filesystem::path(file).parent_path();
     need(d.HasMember("representations") && d["representations"].IsArray() && d["representations"].Size() <= 64, "representations list");
     for (auto &v : d["representations"].GetArray()) {
@@ -220,6 +251,7 @@ class RealityScene {
           rep.evictM = l.HasMember("evict") ? float(l["evict"].GetDouble()) : rep.nearM * 3;
           rep.lod = true;
           rep.stream = l.HasMember("stream") && l["stream"].IsBool() && l["stream"].GetBool();
+          if (l.HasMember("suppress_generated_m")) rep.suppressRadius = std::clamp(float(l["suppress_generated_m"].GetDouble()), 0.f, 200.f);
           need(rep.nearM > 0 && rep.prefetchM >= rep.nearM && rep.evictM >= rep.prefetchM, "lod radii near <= prefetch <= evict");
         }
         if (rep.stream) { reps.push_back(std::move(rep)); continue; }   // loaded on demand by update()
@@ -373,6 +405,9 @@ class RealityScene {
       const float explicitLevel = eff == "engineering" ? .35f : eff == "evidence" ? .22f : 1.f;
       const float level = eff == "procedural" ? 1.f : eff == "engineering" ? .35f : eff == "evidence" ? .22f : 0.f;
       p.target = p.modes.empty() ? level : (serves(p.modes, m) || serves(p.modes, eff)) ? explicitLevel : 0.f;
+      // Ω-XXVII: over a Genesis base the architecture IS the procedural representation; the proxy boxes stay for
+      // picking and collision and are drawn only as diagnostics (engineering / evidence translucent, massing solid)
+      if (base.present) p.target = eff == "massing" ? 1.f : eff == "engineering" ? .35f : eff == "evidence" ? .22f : 0.f;
     }
     switchStart = std::chrono::steady_clock::now();
     switching = true;
