@@ -1635,6 +1635,12 @@ int main(int argc, char **argv) {
         const double vel[3] = {(shownEye[0] - lastEye[0]) / std::max(dt, 1e-3), (shownEye[1] - lastEye[1]) / std::max(dt, 1e-3), (shownEye[2] - lastEye[2]) / std::max(dt, 1e-3)};
         lastEye = shownEye;
         const bool fading = reality.update(renderer, dt, active.realityFadeMs / 1000.0, active.reduced_motion, shownEye.data(), vel);
+        if (planet && !planetContentShown) {
+          // Ω-XXVII: above the district every anchor-frame mesh (procedural fallbacks, proxies) is hidden too — a
+          // courtyard fallback box drawn over the planet read as a pale square from kilometres up
+          for (auto &rep : reality.reps) for (auto m : rep.meshes) renderer.set_visible(m, false);
+          for (auto &px : reality.proxies) if (!(px.mesh == storm::RenderObjectId{})) renderer.set_visible(px.mesh, false);
+        }
         need(renderer.render_frame(dt), renderer.error());
         const bool moving = fading || std::abs(realityYaw - shownYaw) > 1e-3 || std::abs(realityPitch - shownPitch) > 1e-3 ||
                             std::abs(realityEye[0] - shownEye[0]) + std::abs(realityEye[1] - shownEye[1]) + std::abs(realityEye[2] - shownEye[2]) > 1e-3;

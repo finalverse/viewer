@@ -4340,7 +4340,21 @@ void LLFloaterFinalverseShell::draw()
         const bool terminal = ai.stage == "done" || ai.stage == "refused" || ai.stage == "cancelled";
         if (terminal && finishedId != ai.id + ai.stage) { finishedId = ai.id + ai.stage; finishedAt = t; }
         const bool expired = terminal && t - finishedAt > (ai.answer.empty() ? 20.0 : 60.0);
-        if (!ai.stage.empty() && !expired && !ai.answer.empty())
+        // Ω-XXVII: a navigation answer steps aside after a moment — the world it flies through is the result.
+        // It folds into a one-line chip above the ask bar (click to expand again).
+        static std::string expandedNav;
+        const bool navOp = ai.v2 && ai.operation == "NavigateGeographic";
+        const bool compactNav = navOp && terminal && t - finishedAt > 3.5 && expandedNav != ai.id;
+        if (compactNav && !expired && !ai.answer.empty())
+        {
+            const std::string line = "✓  " + ai.query + "   ·   " + ai.operation + " · presentation only";
+            const S32 pw = width(line, 0) + 40, pl = (W - pw) / 2, pb = chipY + 26, pt = pb + 34;
+            panel(pl, pt, pl + pw, pb, 17.f, true);
+            text(line, pl + 20, pb + 12, T.ink2, 0);
+            if (m->focused("ai-chip")) focusRing(LLRect(pl, pt, pl + pw, pb), 16);
+            m->hit(LLRect(pl, pt, pl + pw, pb), [id = ai.id] { expandedNav = id; }, "ai-chip");
+        }
+        else if (!ai.stage.empty() && !expired && !ai.answer.empty())
         {
             // Grounded answer: the model's wording, then the catalog facts it may use, each with its class.
             const S32 cl2 = barL, cr2 = barR, cb2 = chipY + 22 + (c.domain == "engineering" && m->mode != Mode::Develop ? 56 : 0);
