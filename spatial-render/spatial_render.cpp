@@ -21,6 +21,7 @@
 #include "styles.h"
 #include "storm/genesis/runtime.h"
 #include "native_contexts.h"
+#include "reality_context.h"
 #include <deque>
 #include <SDL3/SDL.h>
 #include <openssl/sha.h>
@@ -113,6 +114,13 @@ struct Control {
   living::AstroParams astro;
   living::ScienceParams science;
   std::string nativeKey, graphFile;
+  // Ω-XXVI reality context: a captured scene (finalverse.reality-scene/1) and a first-person camera
+  std::string realityScene, realityMode = "auto";
+  std::array<double, 3> realityEye{};
+  bool realityHasEye = false;
+  double realityYaw = 0, realityPitch = 0, realityFov = 60, realityFadeMs = 450;
+  uint64_t pickSeq = 0;
+  double pickNdc[2]{};
   bool native() const { return !kind.empty() && kind != "fwd"; }
   bool live = false, orbit = false, has_camera = false, reduced_motion = false;
   std::string quality;  // Ω-XXII rendering quality profile (empty: keep the current one)
@@ -147,7 +155,7 @@ Control control(const std::string &raw) {
   if (schema.ends_with("/0.3") && d.HasMember("kind") && text(d["kind"]) != "fwd") {
     // Ω-XX native context: astronomical or scientific, built by the renderer from an
     // identified model (no FWD, no CAS). Same sequence/context/transition semantics.
-    keys(d, {"schema", "sequence", "context", "kind", "transition"}, {"camera", "style", "sun", "astronomical", "scientific", "abstract", "reduced_motion", "quality"});
+    keys(d, {"schema", "sequence", "context", "kind", "transition"}, {"camera", "style", "sun", "astronomical", "scientific", "abstract", "reality", "reduced_motion", "quality"});
     c.sequence = integer(d["sequence"]);
     c.context = text(d["context"]);
     require(uuid(c.context), "context must be a UUID");
@@ -186,8 +194,32 @@ Control control(const std::string &raw) {
       c.graphFile = text(d["abstract"]["graph"], 1024);
       require(fs::path(c.graphFile).is_absolute(), "absolute graph path");
       c.nativeKey = "abstract|" + c.graphFile;
+    } else if (c.kind == "reality") {
+      require(d.HasMember("reality"), "reality parameters");
+      const auto &rp = d["reality"];
+      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms"});
+      c.realityScene = text(rp["scene"], 1024);
+      require(fs::path(c.realityScene).is_absolute(), "absolute reality scene path");
+      if (rp.HasMember("mode")) {
+        c.realityMode = text(rp["mode"], 16);
+        require(c.realityMode == "auto" || c.realityMode == "photographic" || c.realityMode == "procedural" || c.realityMode == "engineering" ||
+                    c.realityMode == "evidence", "reality mode");
+      }
+      if (rp.HasMember("eye")) { auto e = point(rp["eye"], 1e6); c.realityEye = {e[0], e[1], e[2]}; c.realityHasEye = true; }
+      if (rp.HasMember("yaw")) c.realityYaw = number(rp["yaw"], -100, 100);
+      if (rp.HasMember("pitch")) c.realityPitch = number(rp["pitch"], -1.55, 1.55);
+      if (rp.HasMember("fov_deg")) c.realityFov = number(rp["fov_deg"], 15, 120);
+      if (rp.HasMember("fade_ms")) c.realityFadeMs = number(rp["fade_ms"], 0, 5000);
+      if (rp.HasMember("pick")) {
+        keys(rp["pick"], {"ndc", "sequence"});
+        require(rp["pick"]["ndc"].IsArray() && rp["pick"]["ndc"].Size() == 2, "pick ndc");
+        c.pickNdc[0] = number(rp["pick"]["ndc"][0], -1, 1);
+        c.pickNdc[1] = number(rp["pick"]["ndc"][1], -1, 1);
+        c.pickSeq = integer(rp["pick"]["sequence"]);
+      }
+      c.nativeKey = "reality|" + c.realityScene;
     } else {
-      throw std::runtime_error("context kind must be fwd, astronomical, scientific or abstract");
+      throw std::runtime_error("context kind must be fwd, astronomical, scientific, abstract or reality");
     }
     if (d.HasMember("camera")) {
       keys(d["camera"], {"yaw", "pitch"}, {"distance_m"});
@@ -666,6 +698,13 @@ int main(int argc, char **argv) {
     bool nativeActive = false;
     std::string nativeKey;
     std::array<double, 3> nativeFocus{};
+    // Ω-XXVI reality context state
+    living::RealityScene reality;
+    bool realityActive = false;
+    std::array<double, 3> realityEye{0, 1.6, 0};
+    double realityYaw = 0, realityPitch = 0, realityFov = 60;
+    uint64_t lastPickSeq = 0;
+    double lastRealityStatus = -1;
     const std::string earthTexture = std::getenv("FINALVERSE_EARTH_TEXTURE") ? std::getenv("FINALVERSE_EARTH_TEXTURE") : "";
     GenesisFeed feed;
     std::deque<double> frameMs;
@@ -936,7 +975,59 @@ int main(int argc, char **argv) {
               if (renderer.set_quality(profileFor(c.quality))) qualityName = c.quality;
               else { refusals++; lastError = renderer.error(); }
             }
-            if (c.native()) {
+            if (c.native() && c.kind == "reality") {
+              const auto s0 = Clock::now();
+              if (!realityActive || c.nativeKey != nativeKey || c.context != active.context) {
+                // leave any other context: FWD contexts, native scenes, Genesis feed
+                contexts.release();
+                for (auto id : skyIds) renderer.remove_object(id);
+                skyIds.clear();
+                if (!(stageId == storm::RenderObjectId{})) { renderer.remove_object(stageId); stageId = {}; }
+                for (auto id : beacons) renderer.remove_object(id);
+                beacons.clear(); beaconPositions.clear(); bodies.clear(); explode.clear(); frameOverride = false;
+                feed = GenesisFeed{}; genesisStyle.clear(); genesisSun = false;
+                genesis.clear();
+                nativeActive = false;
+                native.kind = living::NativeScene::Kind::None;
+                reality.mode = c.realityMode;
+                reality.load(renderer, c.realityScene);
+                realityEye = reality.startEye;
+                realityYaw = reality.startYaw;
+                realityPitch = reality.startPitch;
+                realityFov = reality.startFov;
+                nativeKey = c.nativeKey;
+                switches++;
+                lastSwitchMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+                // captured appearance is presented as captured: neutral grade, no artistic haze;
+                // procedural/engineering meshes get a soft studio light so they read as models
+                auto st = living::style_for("cinematic", false);
+                st.look.backdrop = storm::Presentation::Backdrop::Colour;
+                st.look.background[0] = .035f; st.look.background[1] = .037f; st.look.background[2] = .042f;
+                st.look.vignette = 0.f; st.look.grain = 0.f; st.look.bloom_strength = .02f; st.look.aerial_scale = 0.f; st.look.fog_density = 0.f;
+                st.look.exposure_ev = 0.f; st.look.chromatic = 0.f; st.look.outline = 0.f;
+                need(renderer.set_presentation(st.look), renderer.error());
+                lighting(renderer, "studio");
+                const float key[] = {-.35f, -.9f, -.25f}, amb[] = {.32f, .32f, .34f};
+                renderer.set_sun_direction(key);
+                renderer.set_sun_intensity(2.2f);
+                renderer.set_ambient(amb);
+                if (environmentFor != "studio") { renderer.set_environment(storm::Renderer::Environment::Studio); environmentFor = "studio"; }
+                realityActive = true;
+              } else if (c.realityMode != reality.mode) {
+                reality.set_mode(renderer, c.realityMode, c.reduced_motion);
+              }
+              if (c.realityHasEye) { realityEye = c.realityEye; realityYaw = c.realityYaw; realityPitch = c.realityPitch; realityFov = c.realityFov; }
+              if (c.pickSeq && c.pickSeq != lastPickSeq) {
+                lastPickSeq = c.pickSeq;
+                // the pick uses the camera of the frame the user clicked on (the latest presented one)
+                const std::string res = reality.pick(renderer, c.pickNdc[0], c.pickNdc[1], c.pickSeq);
+                try { save(out / "reality-pick.json", res); } catch (const std::exception &) {}
+              }
+              active = c;
+              haveContext = true;
+              lastError.clear();
+            } else if (c.native()) {
+              if (realityActive) { reality.release(renderer); realityActive = false; }
               const double nowS = std::chrono::duration<double>(Clock::now() - started).count();
               if (!nativeActive || c.nativeKey != nativeKey || c.context != active.context) {
                 const auto s0 = Clock::now();
@@ -1007,6 +1098,7 @@ int main(int argc, char **argv) {
               lastError.clear();
             } else {
             if (nativeActive) { genesis.clear(); nativeActive = false; nativeKey.clear(); native.kind = living::NativeScene::Kind::None; }
+            if (realityActive) { reality.release(renderer); realityActive = false; nativeKey.clear(); }
             const bool newContext = !haveContext || c.context != active.context;
             if (newContext) {
               const auto s0 = Clock::now();
@@ -1340,6 +1432,67 @@ int main(int argc, char **argv) {
       // ---------------------------------------------------------- motion
       if (active.orbit) desiredYaw = std::remainder(desiredYaw + dt * .12, 2 * M_PI);
       const double now = std::chrono::duration<double>(Clock::now() - started).count();
+      if (realityActive) {
+        // first-person camera (eye in the scene frame, yaw about +Y from -Z, pitch up positive)
+        static std::array<double, 3> shownEye = realityEye;
+        static double shownYaw = realityYaw, shownPitch = realityPitch;
+        const double k = active.reduced_motion ? 1.0 : 1 - std::exp(-dt * 14.0);
+        for (int j = 0; j < 3; j++) shownEye[j] += (realityEye[j] - shownEye[j]) * k;
+        shownYaw += std::remainder(realityYaw - shownYaw, 2 * M_PI) * k;
+        shownPitch += (realityPitch - shownPitch) * k;
+        const float eye[3] = {float(shownEye[0]), float(shownEye[1]), float(shownEye[2])};
+        const float fwd[3] = {float(-std::sin(shownYaw) * std::cos(shownPitch)), float(std::sin(shownPitch)), float(-std::cos(shownYaw) * std::cos(shownPitch))};
+        const float tgt[3] = {eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]}, up[3] = {0, 1, 0};
+        renderer.set_fov_y(float(realityFov * M_PI / 180));
+        renderer.set_clip_distances(.03f, 400.f);
+        renderer.set_camera_look_at(eye, tgt, up);
+        const bool fading = reality.update(renderer, dt, active.realityFadeMs / 1000.0, active.reduced_motion);
+        need(renderer.render_frame(dt), renderer.error());
+        const bool moving = fading || std::abs(realityYaw - shownYaw) > 1e-3 || std::abs(realityPitch - shownPitch) > 1e-3 ||
+                            std::abs(realityEye[0] - shownEye[0]) + std::abs(realityEye[1] - shownEye[1]) + std::abs(realityEye[2] - shownEye[2]) > 1e-3;
+        if (haveContext && (i % captureEvery == 0) && useShm) {
+          uint32_t fw = 0, fh = 0;
+          const auto c0 = Clock::now();
+          need(renderer.read_frame_into(transport.back_pixels(), transport.stride_for(captureW), captureW, captureH, fw, fh), renderer.error());
+          lastCaptureMs = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+          readbackMs.push_back(lastCaptureMs); if (readbackMs.size() > 240) readbackMs.pop_front();
+          publishTimes.push_back(std::chrono::duration<double>(Clock::now() - started).count()); if (publishTimes.size() > 240) publishTimes.pop_front();
+          fvft::SlotMeta &m = transport.back_meta();
+          frameTags[renderer.stats().frame_index % frameTags.size()] = {active.sequence, moving ? 0u : uint32_t(fvft::SETTLED)};
+          const FrameTag tagR = frameTags[renderer.stats().captured_frame_index % frameTags.size()];
+          m.frame_index = renderer.stats().captured_frame_index; m.render_start_ns = t0ns; m.control_sequence = tagR.sequence; m.source_revision = 0;
+          m.reserved = qualityCode(renderer.quality().name);
+          m.triangles = renderer.triangle_count(); m.context_switches = switches; m.refusals = refusals;
+          m.width = fw; m.height = fh; m.stride = transport.stride_for(fw); m.objects = renderer.object_count();
+          m.flags = tagR.flags;
+          m.capture_ms = float(lastCaptureMs); m.switch_ms = float(lastSwitchMs); m.cpu_submit_ms = float(renderer.stats().frame_ms); m.gpu_wait_ms = float(renderer.stats().readback_wait_ms);
+          m.unit_to_metre = 1.0;
+          m.camera_distance_m = 0;
+          fvft::copy_text(m.context, sizeof m.context, active.context);
+          fvft::copy_text(m.definition_sha256, sizeof m.definition_sha256, "");
+          fvft::copy_text(m.frame_id, sizeof m.frame_id, reality.frameId);
+          fvft::copy_text(m.units, sizeof m.units, reality.units);
+          fvft::copy_text(m.transition, sizeof m.transition, active.transition);
+          fvft::copy_text(m.synchronization, sizeof m.synchronization, "static");
+          fvft::copy_text(m.backend, sizeof m.backend, "OGRE Metal + Storm splats");
+          fvft::copy_text(m.last_error, sizeof m.last_error, lastError);
+          transport.publish();
+          published++;
+          captures++;
+        }
+        frameMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        if (frameMs.size() > 240) frameMs.pop_front();
+        if (now - lastRealityStatus > .5) {
+          lastRealityStatus = now;
+          std::vector<double> v(frameMs.begin(), frameMs.end());
+          std::sort(v.begin(), v.end());
+          const double p95 = v.empty() ? 0 : v[size_t(.95 * double(v.size() - 1))];
+          const double fps = publishTimes.size() > 1 ? double(publishTimes.size() - 1) / std::max(1e-6, publishTimes.back() - publishTimes.front()) : 0;
+          try { save(out / "reality-status.json", reality.status(renderer, fps, p95)); } catch (const std::exception &) {}
+        }
+        pace();
+        continue;
+      }
       if (nativeActive) {
         float sunTravel[3] = {0, -1, 0};
         std::array<double, 3> planetWorld{};

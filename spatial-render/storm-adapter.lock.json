@@ -2,17 +2,17 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
-  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXV local candidate: \u03a9-XXIV photometry + streamed overlays)",
-  "frozen_source_commit": "e3e405fad0666c13946e1a80999fb8f953865168",
-  "source_status": "local \u03a9-XXV candidate on feat/omega-xxv-storm-20261130; not an accepted Storm release",
+  "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVI local candidate: native Metal Gaussian splat pass, free camera, splat picking)",
+  "frozen_source_commit": "6fe3502d9b23e806d2ee1305a0c444808da33160",
+  "source_status": "local \u03a9-XXVI candidate on feat/omega-xxvi-storm-20261130; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "c8c9bef53b217cf34a7af287dccb67fb970a6896151c0ae13a8d053205ae32e5"
+      "sha256": "8ffdc245c6c18af2c8c157b8c74b4d38c6752f23fc68e25999bf5175855b5f93"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "b7e9597b476ff15879fa78b2e723e2b5102e30045c46e078e113e9b1e8dcc130"
+      "sha256": "30440440d4d913b16a37633d5b6705e26cf6ca1435df0226a2fb6f757522c0db"
     },
     {
       "path": "include/storm/fwd_scene.h",
@@ -32,7 +32,7 @@
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "182a2209d0bac3a04966e3e0c14ec6f89ab1ff0f0d44c41b2c50845a10b1ec5e"
+      "sha256": "014d9f7c47bbc0fbc056132ea0c00cb358a90c2fe47f63512a78cfee527a6a04"
     },
     {
       "path": "world-definition/fwd.lock.json",
@@ -93,6 +93,42 @@
     {
       "path": "world-definition/image.h",
       "sha256": "0702c4647e87a51b8fe49ef78867ae8a7bcb0fcf4599893e9c4a99fcae72339c"
+    },
+    {
+      "path": "examples/splat/splat_tool.cpp",
+      "sha256": "af05bd8b3a67929096eb45474b4d5725c86674ba9c441bdfe66a7a027451fd90"
+    },
+    {
+      "path": "examples/splat/splat_view.cpp",
+      "sha256": "2ce55927407537c5a18ffc1b4b1bd519cf536269e48086a05da91cf7dd604d1c"
+    },
+    {
+      "path": "include/storm/splat/gaussian_cloud.h",
+      "sha256": "ed4baea4afd6a620e1c16a884b71db7a80069d46e4cc6e68fa8009141114cfa9"
+    },
+    {
+      "path": "media/storm/Metal/StormSplat.metal",
+      "sha256": "0fcf500e36612650738acdffede354a3644ba15ff49b36d2218a2ffd3da3a2d1"
+    },
+    {
+      "path": "src/render/splat_metal.mm",
+      "sha256": "9dede9fb7b20d726740c7a7bf3492d3839af388ea840639f7469bd430ee20ad3"
+    },
+    {
+      "path": "src/render/splat_pass.h",
+      "sha256": "498e1719702419e0e1c4323a9b890b806e176e67f7f663ee9ff1a3efe42e39b2"
+    },
+    {
+      "path": "src/splat/gaussian_cloud.cpp",
+      "sha256": "33a1a9761b5e47f33501f35599955d4cbee1846d7367a554fcd39e0e11194aa6"
+    },
+    {
+      "path": "tests/splat/splat_test.cpp",
+      "sha256": "a5d219553c8a4e039d43184e6cd7ba6748c0c104ce703352df7be7b2d5238d6c"
+    },
+    {
+      "path": "media/storm/Metal/StormSplatTrain.metal",
+      "sha256": "78f8325b978ed9b21840a173dab7f5afcfa7f60f94fde4dd65f9326a29fb1815"
     }
   ],
   "ogre_archives": [

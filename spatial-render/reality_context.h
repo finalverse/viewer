@@ -1,0 +1,495 @@
+// Copyright 2026 Finalverse contributors. SPDX-License-Identifier: LGPL-2.1-only
+// Ω-XXVI Photographic Reality Engine — the renderer side of a REALITY context.
+//
+// A reality context presents one captured scene (finalverse.reality-scene/1, produced by
+// tools/pre/reality_scene.py from the Representation Fabric 2.0 registry) through Storm's native
+// Metal splat pass and ordinary Storm meshes, in a single world frame:
+//
+//   gaussian-splat   captured appearance (PRE-03), never relit, never authoritative geometry
+//   point-cloud      measured samples (PRE-04), drawn as points
+//   procedural-mesh  editable generated geometry (boxes / planes from the semantic proxies)
+//   proxy            semantic + collision proxies: explicit boxes linked to world entities
+//
+// Representation modes (Viewer selector): auto | photographic | procedural | engineering | evidence.
+// Every representation declares the modes it serves; a mode change cross-fades opacities so the
+// transition preserves spatial identity (same frame, same entity ids). Nothing is unloaded on a
+// switch (bounded: the scene's own declared budget) so switching is instant once resident.
+//
+// Picking: median-depth surface of the splat field (exact 3D Gaussian ray response) combined with
+// ray/box tests against the semantic proxies; a splat hit inside a proxy is associated with that
+// proxy's entity (with the proxy's stated confidence and validation state). Presentation only:
+// nothing here writes world state.
+#pragma once
+#include "storm/render/renderer.h"
+#include "storm/splat/gaussian_cloud.h"
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace living {
+
+struct RealityRep {
+  std::string id, type, entity, label, file, sha256, reality, validation, publication, licence, source, accuracy;
+  std::vector<std::string> modes;
+  float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  bool points = false;
+  float point_size = 2.f;
+  std::string colour = "captured";
+  std::array<float, 3> tint{1.f, 1.f, 1.f};
+  uint32_t sh = 3;
+  float min_opacity = 0.f;
+  uint64_t cloud = 0;
+  size_t splats = 0;
+  struct Box { float c[3], s[3], yaw, col[3]; };
+  std::vector<Box> boxes;          // procedural-mesh
+  std::vector<storm::RenderObjectId> meshes;
+  float now = 0.f, target = 0.f;
+};
+
+struct RealityProxy {
+  std::string entity, label, cls, state, evidence;
+  double confidence = 0;
+  float c[3]{}, s[3]{1, 1, 1}, yaw = 0;
+  bool collision = false;
+  float col[3]{.7f, .72f, .78f};
+  storm::RenderObjectId mesh{};
+  float now = 0.f, target = 0.f;
+};
+
+class RealityScene {
+ public:
+  std::string path, id, title, frameId, units, registration, mode = "auto";
+  std::array<double, 3> startEye{0, 1.6, 0};
+  double startYaw = 0, startPitch = 0, startFov = 60;
+  std::vector<RealityRep> reps;
+  std::vector<RealityProxy> proxies;
+  double loadMs = 0, lastSwitchMs = 0;
+  std::chrono::steady_clock::time_point switchStart{};
+  bool switching = false;
+  uint64_t picks = 0;
+  bool active = false;
+
+  static void need(bool b, const std::string &m) {
+    if (!b) throw std::runtime_error("reality scene: " + m);
+  }
+
+  void release(storm::Renderer &r) {
+    for (auto &rep : reps) {
+      if (rep.cloud) r.remove_splat_cloud(rep.cloud);
+      for (auto m : rep.meshes) r.remove_object(m);
+    }
+    for (auto &p : proxies)
+      if (!(p.mesh == storm::RenderObjectId{})) r.remove_object(p.mesh);
+    reps.clear();
+    proxies.clear();
+    active = false;
+  }
+
+  static std::vector<float> nums(const rapidjson::Value &v, size_t n, const char *what) {
+    need(v.IsArray() && v.Size() == n, std::string(what) + " array");
+    std::vector<float> o;
+    for (auto &x : v.GetArray()) {
+      need(x.IsNumber() && std::isfinite(x.GetDouble()) && std::fabs(x.GetDouble()) < 1e7, std::string(what) + " numeric");
+      o.push_back(float(x.GetDouble()));
+    }
+    return o;
+  }
+  static std::string str(const rapidjson::Value &o, const char *k, const std::string &def = {}) {
+    if (!o.HasMember(k)) return def;
+    need(o[k].IsString() && o[k].GetStringLength() <= 2048, std::string(k) + " string");
+    return o[k].GetString();
+  }
+  static std::vector<std::string> strs(const rapidjson::Value &o, const char *k) {
+    std::vector<std::string> v;
+    if (!o.HasMember(k)) return v;
+    need(o[k].IsArray() && o[k].Size() <= 16, std::string(k) + " list");
+    for (auto &s : o[k].GetArray()) { need(s.IsString(), "mode string"); v.push_back(s.GetString()); }
+    return v;
+  }
+
+  static void box(const float c[3], const float s[3], float yaw, std::vector<float> &pos, std::vector<float> &nrm, std::vector<uint32_t> &idx) {
+    const float h[3] = {s[0] / 2, s[1] / 2, s[2] / 2};
+    const float cy = std::cos(yaw), sy = std::sin(yaw);
+    auto put = [&](float x, float y, float z, float nx, float ny, float nz) {
+      pos.insert(pos.end(), {c[0] + cy * x + sy * z, c[1] + y, c[2] - sy * x + cy * z});
+      nrm.insert(nrm.end(), {cy * nx + sy * nz, ny, -sy * nx + cy * nz});
+    };
+    // each face: 4 corners counter-clockwise seen from outside
+    const float F[6][4][3] = {
+        {{1, -1, 1}, {1, -1, -1}, {1, 1, -1}, {1, 1, 1}},      {{-1, -1, -1}, {-1, -1, 1}, {-1, 1, 1}, {-1, 1, -1}},
+        {{-1, 1, 1}, {1, 1, 1}, {1, 1, -1}, {-1, 1, -1}},      {{-1, -1, -1}, {1, -1, -1}, {1, -1, 1}, {-1, -1, 1}},
+        {{-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}},      {{1, -1, -1}, {-1, -1, -1}, {-1, 1, -1}, {1, 1, -1}}};
+    const float N[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int f = 0; f < 6; ++f) {
+      const uint32_t b = uint32_t(pos.size() / 3);
+      for (auto &k : F[f]) put(k[0] * h[0], k[1] * h[1], k[2] * h[2], N[f][0], N[f][1], N[f][2]);
+      idx.insert(idx.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+    }
+  }
+
+  void load(storm::Renderer &r, const std::string &file) {
+    const auto t0 = std::chrono::steady_clock::now();
+    release(r);
+    need(std::filesystem::path(file).is_absolute(), "absolute path");
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(file, ec);
+    need(!ec && std::filesystem::is_regular_file(st), "regular file");
+    need(std::filesystem::file_size(file) <= (4u << 20), "scene description over 4 MiB");
+    std::ifstream f(file);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    rapidjson::Document d;
+    d.Parse(ss.str().c_str());
+    need(!d.HasParseError() && d.IsObject(), "JSON object");
+    need(str(d, "schema") == "finalverse.reality-scene/1", "schema finalverse.reality-scene/1");
+    path = file;
+    id = str(d, "scene_id", "scene");
+    title = str(d, "title", id);
+    if (d.HasMember("frame")) {
+      frameId = str(d["frame"], "id", "reality-frame");
+      units = str(d["frame"], "units", "reconstruction units");
+      registration = str(d["frame"], "registration", "unregistered");
+    }
+    if (d.HasMember("start")) {
+      auto &s = d["start"];
+      if (s.HasMember("eye")) { auto e = nums(s["eye"], 3, "start.eye"); startEye = {e[0], e[1], e[2]}; }
+      if (s.HasMember("yaw")) startYaw = s["yaw"].GetDouble();
+      if (s.HasMember("pitch")) startPitch = s["pitch"].GetDouble();
+      if (s.HasMember("fov_deg")) startFov = s["fov_deg"].GetDouble();
+    }
+    const auto base = std::filesystem::path(file).parent_path();
+    need(d.HasMember("representations") && d["representations"].IsArray() && d["representations"].Size() <= 64, "representations list");
+    for (auto &v : d["representations"].GetArray()) {
+      RealityRep rep;
+      rep.id = str(v, "id");
+      rep.type = str(v, "type");
+      rep.entity = str(v, "entity");
+      rep.label = str(v, "label", rep.id);
+      rep.reality = str(v, "reality", "unknown");
+      rep.validation = str(v, "validation", "unvalidated");
+      rep.publication = str(v, "publication", "draft");
+      rep.licence = str(v, "licence", "");
+      rep.source = str(v, "source", "");
+      rep.accuracy = str(v, "accuracy", "");
+      rep.modes = strs(v, "modes");
+      if (v.HasMember("model")) { auto m = nums(v["model"], 16, "model"); std::copy(m.begin(), m.end(), rep.model); }
+      if (rep.type == "gaussian-splat" || rep.type == "point-cloud") {
+        std::string fp = str(v, "file");
+        need(!fp.empty(), "representation file");
+        auto p = std::filesystem::path(fp).is_absolute() ? std::filesystem::path(fp) : base / fp;
+        rep.file = p.string();
+        rep.sha256 = str(v, "sha256", "");
+        rep.points = rep.type == "point-cloud";
+        if (v.HasMember("point_size")) rep.point_size = float(v["point_size"].GetDouble());
+        rep.colour = str(v, "colour", "captured");
+        if (v.HasMember("tint")) { auto t = nums(v["tint"], 3, "tint"); rep.tint = {t[0], t[1], t[2]}; }
+        if (v.HasMember("sh")) rep.sh = uint32_t(std::clamp(v["sh"].GetInt(), 0, 3));
+        if (v.HasMember("min_opacity")) rep.min_opacity = float(v["min_opacity"].GetDouble());
+        storm::splat::GaussianCloud gc;
+        storm::splat::LoadReport lr;
+        std::string err;
+        need(storm::splat::load_any(rep.file, gc, lr, err), rep.id + ": " + err);
+        need(rep.sha256.empty() || rep.sha256 == gc.source_sha256, rep.id + ": source sha256 differs from the registry");
+        if (rep.min_opacity > 0) storm::splat::filter(gc, rep.min_opacity);
+        storm::SplatCloudOptions o;
+        o.mode = rep.points ? storm::SplatCloudOptions::Mode::Points : storm::SplatCloudOptions::Mode::Splats;
+        o.colour = rep.colour == "opacity" ? storm::SplatCloudOptions::Colour::Opacity
+                   : rep.colour == "depth" ? storm::SplatCloudOptions::Colour::Depth
+                   : rep.colour == "uniform" ? storm::SplatCloudOptions::Colour::Uniform
+                                             : storm::SplatCloudOptions::Colour::Captured;
+        for (int i = 0; i < 3; ++i) o.tint[i] = rep.tint[size_t(i)];
+        o.point_size_px = rep.point_size;
+        o.max_sh_degree = rep.sh;
+        o.opacity = 0.f;
+        rep.cloud = r.add_splat_cloud(gc, rep.model, o);
+        need(rep.cloud != 0, rep.id + ": " + r.error());
+        rep.splats = gc.size();
+      } else if (rep.type == "procedural-mesh") {
+        need(v.HasMember("boxes") && v["boxes"].IsArray() && v["boxes"].Size() <= 4096, "boxes");
+        for (auto &b : v["boxes"].GetArray()) {
+          RealityRep::Box bx{};
+          auto c = nums(b["centre"], 3, "centre"), s = nums(b["size"], 3, "size");
+          for (int i = 0; i < 3; ++i) { bx.c[i] = c[size_t(i)]; bx.s[i] = std::max(s[size_t(i)], .002f); }
+          bx.yaw = b.HasMember("yaw_deg") ? float(b["yaw_deg"].GetDouble() * M_PI / 180) : 0.f;
+          auto col = b.HasMember("colour") ? nums(b["colour"], 3, "colour") : std::vector<float>{.75f, .74f, .7f};
+          for (int i = 0; i < 3; ++i) bx.col[i] = std::clamp(col[size_t(i)], 0.f, 1.f);
+          std::vector<float> pos, nrm;
+          std::vector<uint32_t> idx;
+          box(bx.c, bx.s, bx.yaw, pos, nrm, idx);
+          auto m = r.add_surface_shaded(pos.data(), nrm.data(), pos.size() / 3, idx.data(), idx.size(), bx.col, false, .65f, 0.f, 0.f);
+          need(!(m == storm::RenderObjectId{}), "procedural box: " + r.error());
+          r.set_visible(m, false);
+          rep.meshes.push_back(m);
+          rep.boxes.push_back(bx);
+        }
+      } else {
+        throw std::runtime_error("reality scene: unsupported representation type " + rep.type);
+      }
+      reps.push_back(std::move(rep));
+    }
+    if (d.HasMember("proxies")) {
+      need(d["proxies"].IsArray() && d["proxies"].Size() <= 1024, "proxies list");
+      for (auto &v : d["proxies"].GetArray()) {
+        RealityProxy p;
+        p.entity = str(v, "entity");
+        p.label = str(v, "label", p.entity);
+        p.cls = str(v, "class", "");
+        p.state = str(v, "state", "proposal");
+        p.evidence = str(v, "evidence", "");
+        p.confidence = v.HasMember("confidence") ? std::clamp(v["confidence"].GetDouble(), 0.0, 1.0) : 0.0;
+        auto c = nums(v["centre"], 3, "centre"), s = nums(v["size"], 3, "size");
+        for (int i = 0; i < 3; ++i) { p.c[i] = c[size_t(i)]; p.s[i] = std::max(s[size_t(i)], .01f); }
+        p.yaw = v.HasMember("yaw_deg") ? float(v["yaw_deg"].GetDouble() * M_PI / 180) : 0.f;
+        p.collision = v.HasMember("collision") && v["collision"].IsBool() && v["collision"].GetBool();
+        if (v.HasMember("colour")) { auto col = nums(v["colour"], 3, "colour"); for (int i = 0; i < 3; ++i) p.col[i] = col[size_t(i)]; }
+        std::vector<float> pos, nrm;
+        std::vector<uint32_t> idx;
+        box(p.c, p.s, p.yaw, pos, nrm, idx);
+        p.mesh = r.add_surface_shaded(pos.data(), nrm.data(), pos.size() / 3, idx.data(), idx.size(), p.col, false, .5f, 0.f, 0.f);
+        need(!(p.mesh == storm::RenderObjectId{}), "proxy mesh: " + r.error());
+        r.set_visible(p.mesh, false);
+        proxies.push_back(p);
+      }
+    }
+    active = true;
+    loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    set_mode(r, mode, true);
+  }
+
+  static bool serves(const std::vector<std::string> &modes, const std::string &m) {
+    return std::find(modes.begin(), modes.end(), m) != modes.end();
+  }
+
+  void set_mode(storm::Renderer &r, const std::string &m, bool immediate = false) {
+    mode = m;
+    // auto: the best available captured appearance near the observer, else procedural
+    std::string eff = m;
+    if (m == "auto") {
+      bool photo = false;
+      for (auto &rep : reps) photo = photo || (rep.type == "gaussian-splat" && (serves(rep.modes, "auto") || serves(rep.modes, "photographic")));
+      eff = photo ? "photographic" : "procedural";
+    }
+    for (auto &rep : reps) rep.target = (serves(rep.modes, m) || serves(rep.modes, eff)) ? 1.f : 0.f;
+    for (auto &p : proxies) p.target = eff == "procedural" ? 1.f : eff == "engineering" ? .35f : eff == "evidence" ? .18f : 0.f;
+    switchStart = std::chrono::steady_clock::now();
+    switching = true;
+    if (immediate) {
+      for (auto &rep : reps) rep.now = rep.target;
+      for (auto &p : proxies) p.now = p.target;
+    }
+    apply(r);
+  }
+
+  void apply(storm::Renderer &r) {
+    for (auto &rep : reps) {
+      if (rep.cloud) {
+        storm::SplatCloudOptions o;
+        o.mode = rep.points ? storm::SplatCloudOptions::Mode::Points : storm::SplatCloudOptions::Mode::Splats;
+        o.colour = rep.colour == "opacity" ? storm::SplatCloudOptions::Colour::Opacity
+                   : rep.colour == "depth" ? storm::SplatCloudOptions::Colour::Depth
+                   : rep.colour == "uniform" ? storm::SplatCloudOptions::Colour::Uniform
+                                             : storm::SplatCloudOptions::Colour::Captured;
+        for (int i = 0; i < 3; ++i) o.tint[i] = rep.tint[size_t(i)];
+        o.point_size_px = rep.point_size;
+        o.max_sh_degree = rep.sh;
+        o.opacity = std::clamp(rep.now, 0.f, 1.f);
+        r.set_splat_options(rep.cloud, o);
+        r.set_splat_visible(rep.cloud, rep.now > .002f);
+      }
+      for (auto m : rep.meshes) {
+        r.set_visible(m, rep.now > .002f);
+        if (rep.now > .002f) r.set_opacity(m, std::clamp(rep.now, .01f, 1.f));
+      }
+    }
+    for (auto &p : proxies) {
+      r.set_visible(p.mesh, p.now > .002f);
+      if (p.now > .002f) r.set_opacity(p.mesh, std::clamp(p.now, .01f, 1.f));
+    }
+  }
+
+  // cross-fade toward the targets; returns true while a transition is in progress
+  bool update(storm::Renderer &r, double dt, double fade_s, bool reduced_motion) {
+    if (!active) return false;
+    const float step = reduced_motion || fade_s <= 0 ? 1.f : float(dt / fade_s);
+    bool moving = false;
+    auto go = [&](float &now, float target) {
+      if (now == target) return;
+      now = now < target ? std::min(target, now + step) : std::max(target, now - step);
+      moving = true;
+    };
+    for (auto &rep : reps) go(rep.now, rep.target);
+    for (auto &p : proxies) go(p.now, p.target);
+    if (moving) apply(r);
+    if (switching && !moving) {
+      switching = false;
+      lastSwitchMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - switchStart).count();
+    }
+    return moving;
+  }
+
+  static bool ray_box(const float o[3], const float d[3], const RealityProxy &p, float &t) {
+    // into the box frame (yaw about +Y)
+    const float cy = std::cos(-p.yaw), sy = std::sin(-p.yaw);
+    const float lo[3] = {o[0] - p.c[0], o[1] - p.c[1], o[2] - p.c[2]};
+    const float O[3] = {cy * lo[0] + sy * lo[2], lo[1], -sy * lo[0] + cy * lo[2]};
+    const float D[3] = {cy * d[0] + sy * d[2], d[1], -sy * d[0] + cy * d[2]};
+    float t0 = 0.f, t1 = 1e9f;
+    for (int a = 0; a < 3; ++a) {
+      const float h = p.s[a] / 2;
+      if (std::fabs(D[a]) < 1e-9f) {
+        if (O[a] < -h || O[a] > h) return false;
+        continue;
+      }
+      float ta = (-h - O[a]) / D[a], tb = (h - O[a]) / D[a];
+      if (ta > tb) std::swap(ta, tb);
+      t0 = std::max(t0, ta);
+      t1 = std::min(t1, tb);
+      if (t0 > t1) return false;
+    }
+    t = t0;
+    return true;
+  }
+  static bool inside(const float q[3], const RealityProxy &p, float margin) {
+    const float cy = std::cos(-p.yaw), sy = std::sin(-p.yaw);
+    const float l[3] = {q[0] - p.c[0], q[1] - p.c[1], q[2] - p.c[2]};
+    const float L[3] = {cy * l[0] + sy * l[2], l[1], -sy * l[0] + cy * l[2]};
+    for (int a = 0; a < 3; ++a)
+      if (std::fabs(L[a]) > p.s[a] / 2 + margin) return false;
+    return true;
+  }
+
+  // JSON result of a pick at ndc (finalverse.reality-pick/1)
+  std::string pick(storm::Renderer &r, double nx, double ny, uint64_t seq) {
+    ++picks;
+    const auto t0 = std::chrono::steady_clock::now();
+    float o[3], d[3];
+    rapidjson::StringBuffer sb;
+    rapidjson::Writer<rapidjson::StringBuffer> w(sb);
+    w.StartObject();
+    w.Key("schema"); w.String("finalverse.reality-pick/1");
+    w.Key("sequence"); w.Uint64(seq);
+    w.Key("scene"); w.String(id.c_str());
+    w.Key("mode"); w.String(mode.c_str());
+    if (!r.camera_ray(float(nx), float(ny), o, d)) { w.Key("hit"); w.Bool(false); w.EndObject(); return sb.GetString(); }
+    const auto sh = r.pick_splats(float(nx), float(ny));
+    // nearest proxy along the ray among those currently shown, or any proxy for association
+    int proxyHit = -1;
+    float proxyT = 1e9f;
+    for (size_t i = 0; i < proxies.size(); ++i) {
+      float t;
+      if (proxies[i].now > .05f && ray_box(o, d, proxies[i], t) && t < proxyT) { proxyT = t; proxyHit = int(i); }
+    }
+    float pos[3];
+    std::string source;
+    bool hit = false;
+    double dist = 0;
+    if (sh.hit && (proxyHit < 0 || sh.distance <= proxyT + .05f)) {
+      for (int a = 0; a < 3; ++a) pos[a] = sh.position[a];
+      dist = sh.distance;
+      source = "splat-median-depth";
+      hit = true;
+      proxyHit = -1;
+      float best = 1e9f;
+      for (size_t i = 0; i < proxies.size(); ++i)
+        if (inside(pos, proxies[i], .05f)) {
+          const float vol = proxies[i].s[0] * proxies[i].s[1] * proxies[i].s[2];
+          if (vol < best) { best = vol; proxyHit = int(i); }
+        }
+    } else if (proxyHit >= 0) {
+      for (int a = 0; a < 3; ++a) pos[a] = o[a] + d[a] * proxyT;
+      dist = proxyT;
+      source = "semantic-proxy";
+      hit = true;
+    }
+    w.Key("hit"); w.Bool(hit);
+    if (hit) {
+      w.Key("position"); w.StartArray(); for (float v : pos) w.Double(v); w.EndArray();
+      w.Key("distance"); w.Double(dist);
+      w.Key("surface"); w.String(source.c_str());
+      if (sh.hit) { w.Key("splat"); w.Uint(sh.splat); w.Key("transmittance"); w.Double(sh.transmittance); }
+      if (proxyHit >= 0) {
+        const auto &p = proxies[size_t(proxyHit)];
+        w.Key("entity"); w.String(p.entity.c_str());
+        w.Key("label"); w.String(p.label.c_str());
+        w.Key("class"); w.String(p.cls.c_str());
+        w.Key("confidence"); w.Double(p.confidence);
+        w.Key("state"); w.String(p.state.c_str());
+        w.Key("evidence"); w.String(p.evidence.c_str());
+        w.Key("collision"); w.Bool(p.collision);
+        w.Key("bounds_size"); w.StartArray(); for (float v : p.s) w.Double(v); w.EndArray();
+      } else {
+        w.Key("entity"); w.String("");
+        w.Key("label"); w.String("Unassociated captured surface");
+      }
+      // representations covering this place (for the inspector)
+      w.Key("representations"); w.StartArray();
+      for (auto &rep : reps) {
+        w.StartObject();
+        w.Key("id"); w.String(rep.id.c_str());
+        w.Key("type"); w.String(rep.type.c_str());
+        w.Key("label"); w.String(rep.label.c_str());
+        w.Key("reality"); w.String(rep.reality.c_str());
+        w.Key("validation"); w.String(rep.validation.c_str());
+        w.Key("publication"); w.String(rep.publication.c_str());
+        w.Key("licence"); w.String(rep.licence.c_str());
+        w.Key("source"); w.String(rep.source.c_str());
+        w.Key("accuracy"); w.String(rep.accuracy.c_str());
+        w.Key("shown"); w.Bool(rep.now > .5f);
+        w.EndObject();
+      }
+      w.EndArray();
+    }
+    w.Key("ms"); w.Double(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    w.EndObject();
+    return sb.GetString();
+  }
+
+  std::string status(const storm::Renderer &r, double fps, double p95) const {
+    rapidjson::StringBuffer sb;
+    rapidjson::Writer<rapidjson::StringBuffer> w(sb);
+    const auto &s = r.splat_stats();
+    w.StartObject();
+    w.Key("schema"); w.String("finalverse.reality-status/1");
+    w.Key("scene"); w.String(id.c_str());
+    w.Key("title"); w.String(title.c_str());
+    w.Key("mode"); w.String(mode.c_str());
+    w.Key("frame"); w.String(frameId.c_str());
+    w.Key("units"); w.String(units.c_str());
+    w.Key("registration"); w.String(registration.c_str());
+    w.Key("load_ms"); w.Double(loadMs);
+    w.Key("last_switch_ms"); w.Double(lastSwitchMs);
+    w.Key("switching"); w.Bool(switching);
+    w.Key("fps"); w.Double(fps);
+    w.Key("frame_ms_p95"); w.Double(p95);
+    w.Key("splats_resident"); w.Uint64(s.splats);
+    w.Key("splats_drawn"); w.Uint64(s.drawn);
+    w.Key("splat_gpu_bytes"); w.Uint64(s.gpu_bytes);
+    w.Key("sort_ms"); w.Double(s.sort_ms);
+    w.Key("stale_sort_frames"); w.Uint64(s.stale_sort_frames);
+    w.Key("picks"); w.Uint64(picks);
+    w.Key("representations"); w.StartArray();
+    for (auto &rep : reps) {
+      w.StartObject();
+      w.Key("id"); w.String(rep.id.c_str());
+      w.Key("type"); w.String(rep.type.c_str());
+      w.Key("opacity"); w.Double(rep.now);
+      w.Key("splats"); w.Uint64(rep.splats);
+      w.EndObject();
+    }
+    w.EndArray();
+    w.EndObject();
+    return sb.GetString();
+  }
+};
+
+}  // namespace living
