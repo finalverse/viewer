@@ -2533,6 +2533,8 @@ struct Engine
     std::vector<RealityBox> realityBoxes;
     double realityWalkMin[3]{ -1e9, -1e9, -1e9 }, realityWalkMax[3]{ 1e9, 1e9, 1e9 };
     uint64_t realityPickSeq = 0, realityPickSeen = 0;
+    std::deque<int> journeyStops;          // Ω-XXVII: pending scale stops of an "orbit to street" journey
+    Clock::time_point journeyNext{};
     Clock::time_point realityLastStatus{};
     std::string realityDefault = std::getenv("FINALVERSE_REALITY_SCENE") ? std::getenv("FINALVERSE_REALITY_SCENE") : "";
     void writeReality(bool withPick = false, double nx = 0, double ny = 0)
@@ -2771,11 +2773,30 @@ struct Engine
                     if (act.rfind("rmode:", 0) == 0) realityMode(act.substr(6));
                     else if (act == "measure:on") { model.reality.measuring = true; model.reality.measurePoints = 0; model.reality.measureDist = -1; }
                     else if (act.rfind("photos:", 0) == 0) model.reality.photos = act.substr(7);
+                    else if (act.rfind("rscale:", 0) == 0) realityScaleStop(std::atoi(act.c_str() + 7));
+                    else if (act.rfind("rjourney:", 0) == 0)
+                    {
+                        // Ω-XXVII: a queued journey of scale stops, each flight started when the previous one ends
+                        journeyStops.clear();
+                        std::istringstream js(act.substr(9));
+                        std::string tok;
+                        while (std::getline(js, tok, ',')) journeyStops.push_back(std::atoi(tok.c_str()));
+                        journeyNext = Clock::now();
+                    }
                 }
             LL_INFOS("FinalverseShell") << "reality answer op=" << c.operation << " planner=" << c.model << " facts=" << c.facts.size() << " seconds=" << fmt(c.planSeconds, 2) << LL_ENDL;
             fs::remove(p);
         }
         catch (...) {}
+    }
+    void pollJourney()
+    {
+        if (journeyStops.empty() || !model.reality.active || Clock::now() < journeyNext) return;
+        const int stop = journeyStops.front();
+        journeyStops.pop_front();
+        realityScaleStop(stop);
+        // each stop: its flight (6 s to orbit, 4 s otherwise) plus a short dwell so tiles refine before moving on
+        journeyNext = Clock::now() + std::chrono::milliseconds(stop == 0 ? 8000 : 6500);
     }
     void pollReality()
     {
@@ -2902,6 +2923,7 @@ struct Engine
             tickLive();
             tickFrames();
             pollAi();
+            pollJourney();
             pollCreation();
             pollPublisher();
             pollGenesis();
