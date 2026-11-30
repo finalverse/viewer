@@ -452,6 +452,11 @@ struct Model
     std::string walkNote;
     // spatial service
     bool spatialUp = false;
+    // Ω-XXVII connectivity truth: was a spatial service configured at all (FINALVERSE_SPATIAL_ENDPOINT), when did
+    // it last answer / first fail, and is the world on screen a local draft or a cached captured scene.
+    bool spatialConfigured = false, localDraft = false;
+    double spatialDownForS = 0;
+    uint64_t spatialReconnects = 0;
     std::string spatialError, server, scopes;
     uint64_t edition = 0, calls = 0;
     double lastCallMs = 0, navigateMs = 0, resolveMs = 0;
@@ -534,6 +539,8 @@ struct Engine
     Clock::time_point creationStarted = Clock::now();
     bj::object creationPreview;
     uint16_t spatialPort = 7871;
+    Clock::time_point spatialDownSince{};
+    bool everConnected = false;
     bool reducedMotion = false;
     struct Cas { std::string fwdDir, fwdFile, objects; };
     std::map<std::string, Cas> cas;
@@ -583,6 +590,7 @@ struct Engine
         auto env = [](const char* k) { const char* v = std::getenv(k); return v ? std::string(v) : std::string(); };
         if (auto h = env("FINALVERSE_SPATIAL_ENDPOINT"); !h.empty())
         {
+            model.spatialConfigured = true;
             auto c = h.rfind(':');
             spatialHost = h.substr(0, c);
             spatialPort = (uint16_t)std::atoi(h.substr(c + 1).c_str());
@@ -604,6 +612,7 @@ struct Engine
         localSiteFwd = env("FINALVERSE_LOCAL_SITE_FWD");
         localSiteCas = env("FINALVERSE_LOCAL_SITE_CAS");
         if (!localSiteFwd.empty() && startEntity.empty()) startEntity = "local-site";
+        model.localDraft = !localSiteFwd.empty();
         try
         {
             auto j = bj::parse(readSmall(casMapFile, 65536)).as_object();
@@ -637,6 +646,8 @@ struct Engine
                 LL_INFOS("FinalverseShell") << "spatial service unavailable: " << fv_spatial_status_text(s) << " " << err << LL_ENDL;
             model.spatialUp = false;
             model.spatialError = std::string(fv_spatial_status_text(s)) + ": " + err;
+            if (spatialDownSince == Clock::time_point{}) spatialDownSince = Clock::now();
+            model.spatialDownForS = std::chrono::duration<double>(Clock::now() - spatialDownSince).count();
             client = nullptr;
             return false;
         }
@@ -650,6 +661,10 @@ struct Engine
             model.scopes = sc.empty() ? "public" : sc;
         }
         catch (const std::exception&) {}
+        if (spatialDownSince != Clock::time_point{} || everConnected) model.spatialReconnects += everConnected ? 1 : 0;
+        everConnected = true;
+        spatialDownSince = {};
+        model.spatialDownForS = 0;
         model.spatialUp = true;
         model.spatialError.clear();
         LL_INFOS("FinalverseShell") << "spatial service " << spatialHost << ":" << spatialPort << " " << model.server << " edition " << model.edition << LL_ENDL;
@@ -3482,8 +3497,17 @@ void LLFloaterFinalverseShell::draw()
     // Status pill: live world + spatial service.
     {
         const auto state = v->live.state;
-        std::string label = "SPATIAL OFFLINE";
-        LLColor4 col = T.bad;
+        // Ω-XXVII: never an unexplained "offline". Without a configured spatial service the world on screen is
+        // local (a cached captured scene or a local draft) and says so in a neutral colour; a configured service
+        // that stopped answering is "reconnecting" (warn), and "unreachable" (bad) only after 15 s of failures.
+        std::string label = "OFFLINE";
+        LLColor4 col = T.ink2;
+        if (!v->spatialUp)
+        {
+            if (!v->spatialConfigured) { label = v->localDraft ? "LOCAL DRAFT" : v->reality.active ? "OFFLINE · CACHED" : "OFFLINE"; col = T.ink2; }
+            else if (v->spatialDownForS < 15.0) { label = "RECONNECTING"; col = T.warn; }
+            else { label = "SPATIAL UNREACHABLE"; col = T.bad; }
+        }
         if (v->spatialUp)
         {
             if (!v->liveConfigured) { label = "CONNECTED"; col = T.live; }
@@ -3494,6 +3518,7 @@ void LLFloaterFinalverseShell::draw()
         }
         // Ω-XXII progressive disclosure: revision counters and editions are for Analyze/Develop
         std::string detail = m->mode == Mode::Explore ? (v->liveConfigured ? std::string("living world") : std::string()) : v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
+        if (!v->spatialUp && m->mode == Mode::Explore) detail = !v->spatialConfigured ? (v->reality.active ? "captured scene · no service configured" : "no service configured") : "retrying every 2 s";
         if (m->mode == Mode::Develop && v->spatialUp) detail += " · ed " + std::to_string(v->edition);
         const S32 pw = width(label, 0, true) + width(detail, 0) + 54, px = W - 20 - pw;
         // Ω-XXII quality profile pill: visible, controllable, and honest about what the renderer applied
@@ -4065,6 +4090,11 @@ void LLFloaterFinalverseShell::draw()
         S32 y1 = y, y2 = y, y3 = y;
         const S32 x1 = dl + 18, x2 = x1 + col, x3 = x2 + col;
         text("FVP DOMAIN 4 · SpatialDB", x1, y1, T.ink, 0, true); y1 -= 20;
+        // Ω-XXVII connectivity truth (what is configured, what answers, what the world on screen is)
+        kv(x1, y1, "connection", v->spatialUp ? "live service" : !v->spatialConfigured ? "none configured (intentional offline)" : "configured, not answering · " + fmt(v->spatialDownForS, 0) + " s",
+           v->spatialUp ? T.live : !v->spatialConfigured ? T.ink2 : T.warn);
+        kv(x1, y1, "world on screen", v->localDraft ? "local draft" : v->reality.active ? "cached captured scene" : v->spatialUp ? "published catalog" : "native / cached");
+        kv(x1, y1, "reconnects", std::to_string(v->spatialReconnects));
         kv(x1, y1, "server", v->server);
         kv(x1, y1, "catalog edition", std::to_string(v->edition));
         kv(x1, y1, "scopes", v->scopes);
@@ -4422,7 +4452,7 @@ void LLFloaterFinalverseShell::draw()
         text(l1, W / 2, tt - 54, T.ink, 2, true, LLFontGL::HCENTER);
         text(l2, W / 2, tt - 74, T.ink2, 0, false, LLFontGL::HCENTER);
     }
-    else if (v->spatialError.size() && !v->spatialUp)
+    else if (v->spatialError.size() && !v->spatialUp && v->spatialConfigured)
     {
         const std::string l1 = "Spatial service unreachable", l2 = v->spatialError + " · retrying every 2 s";
         if (v->reality.active) {}  // Ω-XXVI: a captured scene is local; the catalog notice would cover the representation dock
