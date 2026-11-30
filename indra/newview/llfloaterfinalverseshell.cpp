@@ -1371,6 +1371,9 @@ struct Engine
     std::string renderEngine = std::getenv("FINALVERSE_RENDER_ENGINE") ? std::getenv("FINALVERSE_RENDER_ENGINE") : "storm";
     double atmosphereCalEv = std::getenv("FINALVERSE_STORM_ATMOSPHERE_CAL") ? std::atof(std::getenv("FINALVERSE_STORM_ATMOSPHERE_CAL")) : 0.0;
     std::string lightingIndex = std::getenv("FINALVERSE_LIGHTING_INDEX") ? std::getenv("FINALVERSE_LIGHTING_INDEX") : "";
+    // Ω-XXV Cycles-baked irradiance volume (finalverse.reality.lighting-volume/1 header path)
+    std::string lightingVolume = std::getenv("FINALVERSE_LIGHTING_VOLUME") ? std::getenv("FINALVERSE_LIGHTING_VOLUME") : "";
+    mutable std::string lightingVolumeSha;   // computed once (photometryFor is const)
     std::string directorQuality() const
     {
         return quality == "cinematic" ? "cinematic" : quality == "performance" ? "performance" : quality == "ultra" ? "ultra" : "balanced";
@@ -1394,6 +1397,19 @@ struct Engine
         bj::object ph{ { "ev100", ev100 }, { "exposure_ev", ev }, { "pre_exposure", pre }, { "sun_radiance", sr }, { "per_candela", u * pre },
                        { "emissive_scale", u * pre * 25.0 }, { "moon_irradiance", night ? 0.12 * u * pre : 0.0 }, { "night_sky_irradiance", night ? 0.03 * u * pre : 0.0 },
                        { "moon_dir", bj::array{ 38.0, std::fmod(az + 160.0, 360.0) } }, { "look", "neutral" } };
+        // Ω-XXV: the irradiance volume replaces the probes (Storm checks the sun against its validity)
+        if (!lightingVolume.empty()) try {
+            if (lightingVolumeSha.empty()) {
+                std::ifstream f(lightingVolume, std::ios::binary);
+                std::stringstream ss; ss << f.rdbuf();
+                const std::string raw = ss.str();
+                unsigned char d[32];
+                SHA256(reinterpret_cast<const unsigned char*>(raw.data()), raw.size(), d);
+                for (auto b : d) { lightingVolumeSha += "0123456789abcdef"[b >> 4]; lightingVolumeSha += "0123456789abcdef"[b & 15]; }
+            }
+            ph["lighting_volume"] = bj::object{ { "path", lightingVolume }, { "sha256", lightingVolumeSha }, { "scale", u * pre } };
+            return ph;
+        } catch (...) {}
         // Cycles-baked irradiance probes for this sun, when a lighting index is configured
         if (!lightingIndex.empty()) try {
             std::ifstream f(lightingIndex);
@@ -1861,6 +1877,7 @@ struct Engine
         aiStarted = Clock::now();
         bj::object req{ { "schema", navigator2 ? "finalverse.navigator-request/2" : "finalverse.spatial-navigation-request/0.1" }, { "id", aiRequestId }, { "text", text },
                         { "context_entity", model.ctx.entity }, { "selected_entity", model.selected } };
+        if (!model.geoPick.id.empty()) req["picked_building"] = model.geoPick.id;   // Ω-XXV: a mapped building the user clicked
         if (navigator2)
         {
             if (!model.nativeKind.empty()) req["native_label"] = model.nativeLabel;
@@ -2566,6 +2583,7 @@ struct LLFloaterFinalverseShell::Impl
         return std::string(home ? home : "/tmp") + "/Library/Application Support/Finalverse/onboarding-complete";
     }
     Mode mode = Mode::Explore;
+    bool diagnostics = std::getenv("FINALVERSE_DIAGNOSTICS") && std::string(std::getenv("FINALVERSE_DIAGNOSTICS")) == "1";  // Ω-XXV: telemetry only on request
     std::vector<Hit> hits;
     std::vector<std::string> focusOrder;
     int focusIndex = -1;
@@ -2855,6 +2873,7 @@ bool LLFloaterFinalverseShell::handleKeyHere(KEY key, MASK mask)
     if (key == 'Y') { e->post([e] { const std::string x = e->renderEngine; e->setEngine(x == "auto" ? "storm" : x == "storm" ? "eevee" : x == "eevee" ? "cycles" : "auto"); }); return true; }
     if (key == 'C' && (mask & MASK_SHIFT)) { e->post([e] { e->requestComparison(); }); return true; }
     if (key == 'I') { m->immersive = !m->immersive; return true; }
+    if (key == KEY_F3 || key == 'J') { m->diagnostics = !m->diagnostics; return true; }   // Ω-XXV diagnostics panel
     if (key == 'U') { m->hideUi = !m->hideUi; return true; }
     if (key == 'R') { e->post([e] { e->resetCamera(); }); return true; }
     if (key == 'F') { e->post([e] { e->frameSelected(); }); return true; }
@@ -3055,7 +3074,10 @@ void LLFloaterFinalverseShell::draw()
             { std::lock_guard g(eng->nativeMetaM); applied = eng->nativeMeta.reserved; }
             const bool confirmed = applied == uint32_t(qi + 1);
             const std::string ql = std::string(labels[qi]) + (confirmed ? "" : " · applying");
-            const std::string qd = m->fpsShown > 0 ? "Storm " + fmt(m->fpsShown, 0) + " fps" : std::string();
+            // Ω-XXV: the frame rate is diagnostics, not the interface. While a still view is being
+            // refined Storm deliberately presents identical frames at 15 Hz; showing "15 fps" there
+            // read as a performance problem (it is not one), so the number appears only on request.
+            const std::string qd = (m->diagnostics && m->fpsShown > 0) ? "Storm " + fmt(m->fpsShown, 0) + " fps" : std::string();
             const S32 qw = width(ql, 0, true) + (qd.empty() ? 0 : width(qd, 0) + 10) + 46, qx = px - 10 - qw;
             const LLRect qr(qx, top - 6, px - 10, top - 40);
             panel(qr.mLeft, qr.mTop, qr.mRight, qr.mBottom, 17.f, true);
@@ -3102,7 +3124,9 @@ void LLFloaterFinalverseShell::draw()
                 static const std::map<std::string, std::string> names = { { "auto", "Auto" }, { "storm", "Storm" }, { "eevee", "Eevee" }, { "cycles", "Cycles" } };
                 const bool refinedOnScreen = presented.rfind("Cycles", 0) == 0 || presented.rfind("Eevee", 0) == 0;
                 const std::string el = names.count(eng->renderEngine) ? names.at(eng->renderEngine) : eng->renderEngine;
-                std::string ed = eng->renderEngine == "storm" ? std::string() : refinedOnScreen ? presented.substr(0, presented.find(" over")) : dirState == "refining" ? "refining " + dirDetail : dirState == "navigating" ? "Storm · moving" : dirDetail.empty() ? std::string("Storm") : dirDetail;
+                std::string onScreen = presented.substr(0, presented.find(" over"));
+                if (onScreen.rfind("Cycles acc ", 0) == 0) onScreen = "Cycles · " + onScreen.substr(11) + " accumulated";   // Ω-XXV progressive accumulation
+                std::string ed = eng->renderEngine == "storm" ? std::string() : refinedOnScreen ? onScreen : dirState == "refining" ? "refining " + dirDetail : dirState == "navigating" ? "Storm · moving" : dirState == "waiting-for-gpu-lease" ? "Storm · waiting for GPU" : dirDetail.empty() ? std::string("Storm") : dirDetail;
                 const S32 ew = width(el, 0, true) + (ed.empty() ? 0 : width(ed, 0) + 10) + 46, ex = qx - 10 - ew;
                 const LLRect er(ex, top - 6, qx - 10, top - 40);
                 panel(er.mLeft, er.mTop, er.mRight, er.mBottom, 17.f, true);
@@ -4094,12 +4118,59 @@ void LLFloaterFinalverseShell::draw()
                                           { "G · W A S D · Q E", "Walk the street (collision, ground following)" }, { "P  ·  T", "Representation level · time of day" },
                                           { "I  ·  U", "Immersive layout · hide interface (cinematic)" },
                                           { "Y  ·  Shift+C", "Render engine (Auto · Storm · Eevee · Cycles) · same-camera comparison" },
+                                          { "J  ·  F3", "Diagnostics (frame rate, refinement, streamed cells, lighting)" },
                                           { "Ctrl + / Ctrl −", "Text size" }, { "Esc", "Clear selection" } };
-        const S32 w = 640, h = 60 + 16 * 22, l = (W - w) / 2, tt = (H + h) / 2;
+        const S32 w = 640, h = 60 + 17 * 22, l = (W - w) / 2, tt = (H + h) / 2;
         panel(l, tt, l + w, tt - h, 18.f, true);
         text("Keyboard", l + 24, tt - 32, T.ink, 1, true);
         S32 y = tt - 60;
         for (auto& r : rows) { text(r[0], l + 24, y, T.accent, 0, true); text(r[1], l + 230, y, T.ink2, 0); y -= 22; }
+    }
+
+    // ================================================================ Ω-XXV diagnostics (on request)
+    if (m->diagnostics && eng && !m->hideUi)
+    {
+        static double lastDiag = -1;
+        static std::vector<std::pair<std::string, std::string>> rows;
+        if (t - lastDiag > .5)
+        {
+            lastDiag = t;
+            rows.clear();
+            auto readJson = [&](const char* name) -> bj::object {
+                try { std::ifstream f(fs::path(eng->frames) / name); if (!f) return {}; std::stringstream ss; ss << f.rdbuf(); return bj::parse(ss.str()).as_object(); } catch (...) { return {}; }
+            };
+            auto num = [](const bj::object& o, const char* k) { auto* x = o.if_contains(k); return x && x->is_number() ? x->to_number<double>() : -1.0; };
+            auto txt = [](const bj::object& o, const char* k) { auto* x = o.if_contains(k); return x && x->is_string() ? std::string(x->as_string()) : std::string(); };
+            rows.push_back({ "Storm presented", fmt(m->fpsShown, 1) + " fps" });
+            bj::object st = readJson("status.json");
+            if (st.empty()) st = readJson("genesis-status.json");
+            if (auto* pr = st.if_contains("presentation"); pr && pr->is_object())
+            {
+                const auto& po = pr->as_object();
+                if (auto* y = po.if_contains("yielding_gpu"); y && y->is_bool() && y->as_bool()) rows.push_back({ "Presentation", "still view refined at 15 Hz (identical frames)" });
+                if (!txt(po, "lighting_volume").empty()) rows.push_back({ "Lighting", txt(po, "lighting_volume") });
+                else if (!txt(po, "baked_lighting").empty()) rows.push_back({ "Lighting", txt(po, "baked_lighting") });
+            }
+            for (const char* k : { "frame_ms_p50", "frame_ms_p95", "frame_ms_p99" }) if (num(st, k) >= 0) rows.push_back({ std::string("Storm ") + k, fmt(num(st, k), 1) + " ms" });
+            const bj::object dir = readJson("director-status.json");
+            if (!dir.empty()) rows.push_back({ "Render Director", txt(dir, "director_state") + (num(dir, "samples") > 0 ? " · " + fmt(num(dir, "samples"), 0) + " spp" : std::string()) });
+            const bj::object cs = readJson("cells-status.json");
+            if (!cs.empty())
+            {
+                size_t resident = 0;
+                if (auto* r = cs.if_contains("resident"); r && r->is_array()) resident = r->as_array().size();
+                rows.push_back({ "Streamed cells", std::to_string(resident) + " resident · " + fmt(num(cs, "overlay_triangles") / 1e6, 2) + " M triangles" });
+                rows.push_back({ "Cell streaming", fmt(num(cs, "loading"), 0) + " loading · " + fmt(num(cs, "swaps"), 0) + " swaps · " + fmt(num(cs, "removed"), 0) + " evicted" });
+            }
+            const bj::object ss = readJson("streaming-state.json");
+            if (auto* sx = ss.if_contains("stats"); sx && sx->is_object())
+                rows.push_back({ "Genesis 4", fmt(num(sx->as_object(), "generated"), 0) + " generated · " + fmt(num(sx->as_object(), "predicted_requests"), 0) + " predictive" });
+        }
+        const S32 w = 470, h = 34 + 22 * (S32)rows.size(), l = 20, tt = 120 + h;
+        panel(l, tt, l + w, tt - h, 14.f, true);
+        text("Diagnostics", l + 16, tt - 24, T.ink, 0, true);
+        S32 y = tt - 48;
+        for (auto& r : rows) { text(r.first, l + 16, y, T.ink3, 0); text(r.second, l + 180, y, T.ink2, 0); y -= 22; }
     }
 
     // ================================================================ Ω-XIX draft banner + publish confirmation
@@ -4497,6 +4568,8 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "palettekey") { handleKeyHere(arg == "DOWN" ? KEY_DOWN : arg == "UP" ? KEY_UP : arg == "ESC" ? KEY_ESCAPE : KEY_RETURN, MASK_NONE); }
         else if (cmd == "section") { if (!m->openSections.erase(arg)) m->openSections.insert(arg); }
         else if (cmd == "cancelai") eng->aiCancel = true;
+        else if (cmd == "diagnostics") m->diagnostics = arg != "off";
+        else if (cmd == "pick") { double px = 0, py = 0; std::sscanf(arg.c_str(), "%lf %lf", &px, &py); eng->post([eng, px, py] { eng->pick(px, py, 16.0 / 9.0); }); }
         else if (cmd == "create") eng->post([eng, arg] { eng->create(arg); });
         else if (cmd == "draftselect") eng->post([eng, arg] { eng->selectDraftObject(arg); });
         else if (cmd == "draftedit")
