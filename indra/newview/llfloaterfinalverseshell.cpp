@@ -451,6 +451,7 @@ struct Model
         // Ω-XXVII Living Earth: the scene's anchor on the planetary terrain
         bool planet = false, planetFar = false, contentShown = true, flying = false;
         double lon = 0, lat = 0, aboveM = 0, planetFps = 0;
+        int revision = 0;                // Ω-XXVII: bumped when the scene description was recompiled (semantic decisions)
         double flightS = 0;              // one-shot: the next pose write asks the renderer for a flight of this length
         std::string planetLabel, attribution;
         uint32_t planetDeepest = 0, planetResident = 0;
@@ -2543,6 +2544,7 @@ struct Engine
         auto& r = model.reality;
         bj::object rp{ { "scene", r.scene }, { "mode", r.mode }, { "eye", bj::array{ r.eye[0], r.eye[1], r.eye[2] } }, { "yaw", r.yaw }, { "pitch", r.pitch }, { "fov_deg", r.fov } };
         if (r.flightS > 0) { rp["flight_s"] = r.flightS; r.flightS = 0; }
+        if (r.revision > 0) rp["revision"] = r.revision;
         if (withPick) rp["pick"] = bj::object{ { "ndc", bj::array{ nx, ny } }, { "sequence", ++realityPickSeq } };
         bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", "4f9d0c8e-0000-5000-8000-0000000000d4" },
                         { "kind", "reality" }, { "transition", "none" }, { "reality", rp } };
@@ -2774,6 +2776,7 @@ struct Engine
                     else if (act == "measure:on") { model.reality.measuring = true; model.reality.measurePoints = 0; model.reality.measureDist = -1; }
                     else if (act.rfind("photos:", 0) == 0) model.reality.photos = act.substr(7);
                     else if (act.rfind("rscale:", 0) == 0) realityScaleStop(std::atoi(act.c_str() + 7));
+                    else if (act == "rreload") { ++model.reality.revision; model.reality.pick = Model::Reality::Pick{}; writeReality(); }
                     else if (act.rfind("rjourney:", 0) == 0)
                     {
                         // Ω-XXVII: a queued journey of scale stops, each flight started when the previous one ends

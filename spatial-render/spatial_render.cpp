@@ -198,7 +198,7 @@ Control control(const std::string &raw) {
     } else if (c.kind == "reality") {
       require(d.HasMember("reality"), "reality parameters");
       const auto &rp = d["reality"];
-      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms", "flight_s"});
+      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms", "flight_s", "revision"});
       c.realityScene = text(rp["scene"], 1024);
       require(fs::path(c.realityScene).is_absolute(), "absolute reality scene path");
       if (rp.HasMember("mode")) {
@@ -219,7 +219,7 @@ Control control(const std::string &raw) {
         c.pickNdc[1] = number(rp["pick"]["ndc"][1], -1, 1);
         c.pickSeq = integer(rp["pick"]["sequence"]);
       }
-      c.nativeKey = "reality|" + c.realityScene;
+      c.nativeKey = "reality|" + c.realityScene + (rp.HasMember("revision") ? "|" + std::to_string(int(number(rp["revision"], 0, 1e9))) : std::string());   // Ω-XXVII: a new scene revision reloads
     } else {
       throw std::runtime_error("context kind must be fwd, astronomical, scientific, abstract or reality");
     }
