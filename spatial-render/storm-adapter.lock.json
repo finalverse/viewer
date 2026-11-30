@@ -3,7 +3,7 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVI local candidate: native Metal Gaussian splat pass, free camera, splat picking)",
-  "frozen_source_commit": "d1631e4eb220c2a41a105f4a3ae0b44212f99bd8",
+  "frozen_source_commit": "f17f6c23a567dd4a9b8a357bfbb8644d1978608a",
   "source_status": "local \u03a9-XXVI candidate on feat/omega-xxvi-storm-20261130; not an accepted Storm release",
   "files": [
     {
@@ -112,7 +112,7 @@
     },
     {
       "path": "src/render/splat_metal.mm",
-      "sha256": "cc497d1afadd9c9823c371c844cd1c554385edccc2f64836ede7db99df715791"
+      "sha256": "52c3f7634cd8d13c710a4fe2a7dbf0571fd59375e3fcabb68c8f614b842692a2"
     },
     {
       "path": "src/render/splat_pass.h",

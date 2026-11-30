@@ -473,7 +473,7 @@ class RealityScene {
             upload(r, rep, *gc);
             rep.lastUploadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count();
             ++rep.loads;
-            if (!rep.inRange) ++rep.staleUploads;   // the observer left before it arrived: resident but not shown
+            if (!rep.inRange) ++rep.staleUploads;   // arrived before the observer entered range (prefetch) or after it left: resident, not shown
             changed = true;
           }
         }
@@ -657,7 +657,7 @@ class RealityScene {
         w.Key("loading"); w.Bool(rep.loading);
         w.Key("loads"); w.Uint64(rep.loads);
         w.Key("evictions"); w.Uint64(rep.evictions);
-        w.Key("stale_uploads"); w.Uint64(rep.staleUploads);
+        w.Key("prefetched_before_needed"); w.Uint64(rep.staleUploads);
         w.Key("last_load_ms"); w.Double(rep.lastLoadMs);
         w.Key("last_upload_ms"); w.Double(rep.lastUploadMs);
       }
