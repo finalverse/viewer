@@ -3,16 +3,16 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "d611f7fbf95262dad88140460745e9faf1560e85",
   "api": "Storm scene contexts, native transport readback, smooth shading, cinematic HDR presentation, Genesis procedural runtime (\u03a9-XXVII local candidate: Storm Neural 2 GPU-sorted splat pass, GPU stage profile, geographic contexts under reality scenes)",
-  "frozen_source_commit": "3cf2790ca550c71c8d1b0deee8187d14dfe60e87",
+  "frozen_source_commit": "48c26eb077235f52c265c92eeb475d6c6ae935c5",
   "source_status": "local \u03a9-XXVII candidate on feat/omega-xxvii-storm-20261130; not an accepted Storm release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "7a6d3eb2a4f6bb4f6e6cc8a0b422d23ae424db570817fea2fe24e84ce9c340ad"
+      "sha256": "57e72b1a138144d6e29ef8454c5dcd76717a5097e447199c7ef58f555d2935cc"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "8e7e59c67fbbdbbeb7cbf21fe4d2e0fad7dbd05af32a9d7ffc323815f564c726"
+      "sha256": "ff86d922208df35643c79aa9f46cec56f2bba4efb00dd96fbe130771ace49d35"
     },
     {
       "path": "include/storm/fwd_scene.h",
@@ -72,7 +72,7 @@
     },
     {
       "path": "src/genesis/runtime.cpp",
-      "sha256": "8a8aaeaad5a6f2aa41729fb533b8345bfa93fe27472e88a1c7b81439e7da4c27"
+      "sha256": "f296492e0f98875b0560775d20458cd536937d7002f8003842e5e16768d2a7c3"
     },
     {
       "path": "src/genesis/procedural_v2.h",
@@ -148,7 +148,7 @@
     },
     {
       "path": "src/planet/terrain.cpp",
-      "sha256": "b33d556cc9a1930795c86d106ff68b8fd042da3c20118e4bb53e141e5a9d77e5"
+      "sha256": "ac0e9711823f36cdc0caaf16cc90c6fd2b422850211f5893a8963da56adb3950"
     }
   ],
   "ogre_archives": [

@@ -628,7 +628,7 @@ int main(int argc, char **argv) {
     };
     need(renderer.set_quality(profileFor(qualityName)), renderer.error());
     // Ω-XXIII: V3 street representations carry ~1.7 M triangles in ~1.4 k PBR surfaces.
-    need(renderer.set_budget(32768, 12000000), renderer.error());   // Ω-XXVII: planetary terrain + district + captures
+    need(renderer.set_budget(32768, 24000000), renderer.error());   // Ω-XXVII: planetary terrain + district + captures
     {
       // Ω-XXVI interactive splat ordering: wait at most 3 ms for this frame's sort, else draw with the previous
       // frame's order (same cloud layout only; counted as stale-order frames). FINALVERSE_SPLAT_SORT_WAIT_MS overrides.
@@ -1090,6 +1090,7 @@ int main(int argc, char **argv) {
                     // Ω-XXVII: across planetary distances only the physical atmosphere (the artistic haze and screen-space
                     // AO are tuned for street scale: haze saturates within tens of km, AO darkens kilometre-scale depth)
                     st.look.aerial_scale = 0.f; st.look.fog_density = 0.f; st.look.ambient_occlusion = 0.f;
+                    st.look.turbidity = std::min(st.look.turbidity, 1.0f);   // clear-day Mie: the styles' street haze hides a region from the air
                   }
                   need(renderer.set_presentation(st.look), renderer.error());
                   float travel[3];
@@ -1691,7 +1692,7 @@ int main(int argc, char **argv) {
             pj << "{\"schema\":\"finalverse.planet-status/1\",\"lon\":" << g.lon_deg << ",\"lat\":" << g.lat_deg << ",\"altitude_m\":" << planetFrame.altitude_m
                << ",\"above_anchor_m\":" << planetFrame.altitude_m - planet->frame().anchor.h << ",\"ground_m\":" << planetFrame.ground_m << ",\"far_mode\":" << (planetFrame.far_mode ? "true" : "false")
                << ",\"selected\":" << ps.selected << ",\"resident\":" << ps.resident << ",\"loading\":" << ps.loading << ",\"deepest_level\":" << ps.deepest
-               << ",\"first_ready_ms\":" << ps.first_ready_ms << ",\"evictions\":" << ps.evictions << ",\"content_shown\":" << (planetContentShown ? "true" : "false")
+               << ",\"first_ready_ms\":" << ps.first_ready_ms << ",\"stale\":" << ps.stale << ",\"refused\":" << ps.refused << ",\"uploads\":" << ps.uploads << ",\"evictions\":" << ps.evictions << ",\"content_shown\":" << (planetContentShown ? "true" : "false")
                << ",\"flight\":" << (flight.on ? "true" : "false") << ",\"fps\":" << fps << ",\"frame_ms_p95\":" << p95
                << ",\"attribution\":\"Imagery: NASA GIBS (Blue Marble NG; HLS S30, contains modified Copernicus Sentinel data). Terrain: Terrain Tiles on AWS (SRTM, GMTED2010, ETOPO1)\"}";
             try { save(out / "planet-status.json", pj.str()); } catch (const std::exception &) {}
