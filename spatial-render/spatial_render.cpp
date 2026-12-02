@@ -22,6 +22,7 @@
 #include "storm/genesis/runtime.h"
 #include "native_contexts.h"
 #include "reality_context.h"
+#include "storm/planet/terrain.h"
 #include <deque>
 #include <SDL3/SDL.h>
 #include <openssl/sha.h>
@@ -118,7 +119,7 @@ struct Control {
   std::string realityScene, realityMode = "auto";
   std::array<double, 3> realityEye{};
   bool realityHasEye = false;
-  double realityYaw = 0, realityPitch = 0, realityFov = 60, realityFadeMs = 450;
+  double realityYaw = 0, realityPitch = 0, realityFov = 60, realityFadeMs = 450, realityFlightS = 0;
   uint64_t pickSeq = 0;
   double pickNdc[2]{};
   bool native() const { return !kind.empty() && kind != "fwd"; }
@@ -197,15 +198,16 @@ Control control(const std::string &raw) {
     } else if (c.kind == "reality") {
       require(d.HasMember("reality"), "reality parameters");
       const auto &rp = d["reality"];
-      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms"});
+      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms", "flight_s", "revision"});
       c.realityScene = text(rp["scene"], 1024);
       require(fs::path(c.realityScene).is_absolute(), "absolute reality scene path");
       if (rp.HasMember("mode")) {
         c.realityMode = text(rp["mode"], 16);
         require(c.realityMode == "auto" || c.realityMode == "photographic" || c.realityMode == "procedural" || c.realityMode == "engineering" ||
-                    c.realityMode == "evidence", "reality mode");
+                    c.realityMode == "evidence" || c.realityMode == "massing", "reality mode");
       }
-      if (rp.HasMember("eye")) { auto e = point(rp["eye"], 1e6); c.realityEye = {e[0], e[1], e[2]}; c.realityHasEye = true; }
+      if (rp.HasMember("eye")) { auto e = point(rp["eye"], 2e7); c.realityEye = {e[0], e[1], e[2]}; c.realityHasEye = true; }   // Ω-XXVII: up to orbit
+      if (rp.HasMember("flight_s")) c.realityFlightS = number(rp["flight_s"], 0, 120);
       if (rp.HasMember("yaw")) c.realityYaw = number(rp["yaw"], -100, 100);
       if (rp.HasMember("pitch")) c.realityPitch = number(rp["pitch"], -1.55, 1.55);
       if (rp.HasMember("fov_deg")) c.realityFov = number(rp["fov_deg"], 15, 120);
@@ -217,7 +219,7 @@ Control control(const std::string &raw) {
         c.pickNdc[1] = number(rp["pick"]["ndc"][1], -1, 1);
         c.pickSeq = integer(rp["pick"]["sequence"]);
       }
-      c.nativeKey = "reality|" + c.realityScene;
+      c.nativeKey = "reality|" + c.realityScene + (rp.HasMember("revision") ? "|" + std::to_string(int(number(rp["revision"], 0, 1e9))) : std::string());   // Ω-XXVII: a new scene revision reloads
     } else {
       throw std::runtime_error("context kind must be fwd, astronomical, scientific, abstract or reality");
     }
@@ -626,7 +628,7 @@ int main(int argc, char **argv) {
     };
     need(renderer.set_quality(profileFor(qualityName)), renderer.error());
     // Ω-XXIII: V3 street representations carry ~1.7 M triangles in ~1.4 k PBR surfaces.
-    need(renderer.set_budget(16384, 4000000), renderer.error());
+    need(renderer.set_budget(32768, 24000000), renderer.error());   // Ω-XXVII: planetary terrain + district + captures
     {
       // Ω-XXVI interactive splat ordering: wait at most 3 ms for this frame's sort, else draw with the previous
       // frame's order (same cloud layout only; counted as stale-order frames). FINALVERSE_SPLAT_SORT_WAIT_MS overrides.
@@ -712,6 +714,49 @@ int main(int argc, char **argv) {
     double realityYaw = 0, realityPitch = 0, realityFov = 60;
     uint64_t lastPickSeq = 0;
     double lastRealityStatus = -1;
+    // Ω-XXVII Living Earth: planetary terrain under a reality scene, and the scripted flight between poses
+    std::unique_ptr<storm::planet::PlanetTerrain> planet;
+    storm::planet::TerrainFrame planetFrame;
+    struct Flight { bool on = false; double t0 = 0, dur = 0; std::array<double, 3> e0{}, e1{}; double y0 = 0, y1 = 0, p0 = 0, p1 = 0; } flight;
+    bool planetContentShown = true, planetRingShown = true;
+    double planetLightAlt = -1;
+    // Ω-XXVII: visibility of the Genesis base under a reality scene. Massing (diagnostic) shows the semantic proxies
+    // alone; otherwise generated surfaces wholly inside a capture's suppression radius are hidden (the capture
+    // represents that place) and everything else is shown.
+    auto applyBase = [&]() {
+      auto *surfaces = contexts.surfaces();
+      if (!surfaces) return;
+      const bool massing = reality.effective == "massing";
+      size_t hidden = 0;
+      for (auto &sf : *surfaces) {
+        if (sf.id == storm::RenderObjectId{}) continue;
+        bool hide = massing;
+        if (!hide) {
+          float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+          for (size_t k = 0; k + 2 < sf.mesh.positions.size(); k += 3)
+            for (int j = 0; j < 3; j++) { lo[j] = std::min(lo[j], sf.mesh.positions[k + j]); hi[j] = std::max(hi[j], sf.mesh.positions[k + j]); }
+          for (auto &rep : reality.reps) {
+            if (rep.suppressRadius <= 0.f || !(living::RealityScene::serves(rep.modes, reality.mode) || living::RealityScene::serves(rep.modes, reality.effective))) continue;
+            bool inside = true;
+            for (float x : {lo[0], hi[0]})
+              for (float z : {lo[2], hi[2]}) inside = inside && std::hypot(x - rep.lodCentre[0], z - rep.lodCentre[2]) <= rep.suppressRadius;
+            if (inside) { hide = true; break; }
+          }
+          if (hide) ++hidden;
+          if (std::getenv("FINALVERSE_REALITY_BASE_DEBUG"))
+            for (auto &rep : reality.reps)
+              if (rep.suppressRadius > 0.f) {
+                const float cx = std::clamp(rep.lodCentre[0], lo[0], hi[0]), cz = std::clamp(rep.lodCentre[2], lo[2], hi[2]);
+                if (std::hypot(cx - rep.lodCentre[0], cz - rep.lodCentre[2]) <= rep.suppressRadius)
+                  std::cerr << "base surface near capture: " << sf.mesh.asset_sha256.substr(0, 10) << " tris " << sf.mesh.indices.size() / 3 << " x[" << lo[0] << "," << hi[0]
+                            << "] y[" << lo[1] << "," << hi[1] << "] z[" << lo[2] << "," << hi[2] << "]" << (hide ? " HIDDEN" : "") << "\n";
+              }
+        }
+        renderer.set_visible(sf.id, !hide);
+      }
+      reality.baseSuppressed = hidden;
+      reality.baseSurfaces = surfaces->size();
+    };
     const std::string earthTexture = std::getenv("FINALVERSE_EARTH_TEXTURE") ? std::getenv("FINALVERSE_EARTH_TEXTURE") : "";
     GenesisFeed feed;
     std::deque<double> frameMs;
@@ -998,6 +1043,24 @@ int main(int argc, char **argv) {
                 native.kind = living::NativeScene::Kind::None;
                 reality.mode = c.realityMode;
                 reality.load(renderer, c.realityScene);
+                planet.reset();
+                planetContentShown = true;
+                if (reality.planet.present) {
+                  storm::planet::TerrainConfig tc;
+                  tc.store = reality.planet.store;
+                  tc.imagery_layer = reality.planet.imageryLayer;
+                  const double seat = storm::planet::store_height(tc.store, reality.planet.lon, reality.planet.lat);
+                  need(std::isfinite(seat), "planet store has no elevation at the reality anchor");
+                  tc.anchor = {reality.planet.lon, reality.planet.lat, seat};
+                  tc.sse_px = float(reality.planet.ssePx);
+                  tc.site.on = true;
+                  tc.site.x0 = reality.planet.site[0]; tc.site.z0 = reality.planet.site[1]; tc.site.x1 = reality.planet.site[2]; tc.site.z1 = reality.planet.site[3];
+                  tc.site.y = -0.3; tc.site.margin = 120;
+                  planet = std::make_unique<storm::planet::PlanetTerrain>(renderer, tc);
+                  std::string pe;
+                  need(planet->open(pe), "planet: " + pe);
+                  std::cerr << "FINALVERSE spatial render: planet terrain anchored at " << reality.planet.lon << "," << reality.planet.lat << " seated " << seat << " m\n";
+                }
                 realityEye = reality.startEye;
                 realityYaw = reality.startYaw;
                 realityPitch = reality.startPitch;
@@ -1005,6 +1068,49 @@ int main(int argc, char **argv) {
                 nativeKey = c.nativeKey;
                 switches++;
                 lastSwitchMs = std::chrono::duration<double, std::milli>(Clock::now() - s0).count();
+                if (reality.base.present) {
+                  // Ω-XXVII Living Neighborhood: the district's Genesis architecture around the capture, in the same
+                  // ENU frame, under the geographic sun/sky/atmosphere look of the FWD path (presentation only)
+                  const auto definition = read(reality.base.fwd, 1 << 20);
+                  need(sha(definition) == reality.base.definition, "reality base FWD bytes do not match definition_sha256");
+                  std::string e;
+                  need(contexts.load(reality.base.context, reality.base.fwd, reality.base.cas, e), e);
+                  need(contexts.activate(reality.base.context, e), e);
+                  auto st = living::style_for(reality.base.style, false);
+                  st.sun_elevation_deg = reality.base.sunElevation;
+                  st.sun_azimuth_deg = reality.base.sunAzimuth;
+                  st.look.ground_colour[0] = .072f; st.look.ground_colour[1] = .068f; st.look.ground_colour[2] = .062f;
+                  st.look.shadow_desaturate = std::max(st.look.shadow_desaturate, .22f);
+                  st.look.aerial_scale = std::min(st.look.aerial_scale, 1.6f);
+                  st.look.temperature += .05f;
+                  if (st.sun_elevation_deg > 10.0) st.look.exposure_ev += .45f;
+                  st.look.exposure_ev += float(std::clamp((12.0 - st.sun_elevation_deg) / 16.0, 0.0, 1.0) * 1.4);
+                  if (const char *ao = std::getenv("FINALVERSE_STORM_SSAO")) st.look.ambient_occlusion = float(std::clamp(std::atof(ao), 0.0, 1.0));
+                  if (reality.planet.present) {
+                    // Ω-XXVII: across planetary distances only the physical atmosphere (the artistic haze and screen-space
+                    // AO are tuned for street scale: haze saturates within tens of km, AO darkens kilometre-scale depth)
+                    st.look.aerial_scale = 0.f; st.look.fog_density = 0.f; st.look.ambient_occlusion = 0.f;
+                    st.look.turbidity = std::min(st.look.turbidity, 1.0f);   // clear-day Mie: the styles' street haze hides a region from the air
+                  }
+                  need(renderer.set_presentation(st.look), renderer.error());
+                  float travel[3];
+                  living::sun_vector(st.sun_elevation_deg, st.sun_azimuth_deg, travel);
+                  renderer.set_sun_direction(travel);
+                  const double centre[3] = {0, -6371000.0, 0};
+                  renderer.set_planet_frame(centre, 6371.0, .001);
+                  renderer.apply_atmospheric_lighting(st.key_intensity);
+                  const float night = float(std::clamp((4.0 - st.sun_elevation_deg) / 8.0, 0.0, 1.0));
+                  renderer.set_physical_light_falloff(false);
+                  renderer.set_local_light_scale(night);
+                  renderer.set_emissive_scale(night);
+                  applyBase();
+                  const bool ok = renderer.set_environment_from_atmosphere();
+                  std::cerr << "FINALVERSE spatial render: reality base " << reality.base.context << " (" << contexts.surfaces()->size() << " surfaces, " << reality.baseSuppressed << " hidden under captures), atmosphere "
+                            << (ok ? "ready" : renderer.error()) << "\n";
+                  environmentFor = "atmosphere";
+                  lookFor.clear();
+                  realityActive = true;
+                } else {
                 // captured appearance is presented as captured: neutral grade, no artistic haze;
                 // procedural/engineering meshes get a soft studio light so they read as models
                 auto st = living::style_for("cinematic", false);
@@ -1020,10 +1126,19 @@ int main(int argc, char **argv) {
                 renderer.set_ambient(amb);
                 if (environmentFor != "studio") { renderer.set_environment(storm::Renderer::Environment::Studio); environmentFor = "studio"; }
                 realityActive = true;
+                }
               } else if (c.realityMode != reality.mode) {
                 reality.set_mode(renderer, c.realityMode, c.reduced_motion);
+                if (reality.base.present) applyBase();
               }
-              if (c.realityHasEye) { realityEye = c.realityEye; realityYaw = c.realityYaw; realityPitch = c.realityPitch; realityFov = c.realityFov; }
+              if (c.realityHasEye) {
+                if (c.realityFlightS > 0 && !c.reduced_motion) {
+                  flight.on = false;   // started below from the currently shown pose
+                  flight.dur = c.realityFlightS;
+                  flight.t0 = -1;
+                }
+                realityEye = c.realityEye; realityYaw = c.realityYaw; realityPitch = c.realityPitch; realityFov = c.realityFov;
+              }
               if (c.pickSeq && c.pickSeq != lastPickSeq) {
                 lastPickSeq = c.pickSeq;
                 // the pick uses the camera of the frame the user clicked on (the latest presented one)
@@ -1034,7 +1149,7 @@ int main(int argc, char **argv) {
               haveContext = true;
               lastError.clear();
             } else if (c.native()) {
-              if (realityActive) { reality.release(renderer); realityActive = false; }
+              if (realityActive) { if (reality.base.present) contexts.release(); reality.release(renderer); realityActive = false; }
               const double nowS = std::chrono::duration<double>(Clock::now() - started).count();
               if (!nativeActive || c.nativeKey != nativeKey || c.context != active.context) {
                 const auto s0 = Clock::now();
@@ -1105,7 +1220,7 @@ int main(int argc, char **argv) {
               lastError.clear();
             } else {
             if (nativeActive) { genesis.clear(); nativeActive = false; nativeKey.clear(); native.kind = living::NativeScene::Kind::None; }
-            if (realityActive) { reality.release(renderer); realityActive = false; nativeKey.clear(); }
+            if (realityActive) { if (reality.base.present) contexts.release(); reality.release(renderer); realityActive = false; nativeKey.clear(); }
             const bool newContext = !haveContext || c.context != active.context;
             if (newContext) {
               const auto s0 = Clock::now();
@@ -1443,20 +1558,90 @@ int main(int argc, char **argv) {
         // first-person camera (eye in the scene frame, yaw about +Y from -Z, pitch up positive)
         static std::array<double, 3> shownEye = realityEye;
         static double shownYaw = realityYaw, shownPitch = realityPitch;
-        const double k = active.reduced_motion ? 1.0 : 1 - std::exp(-dt * 14.0);
-        for (int j = 0; j < 3; j++) shownEye[j] += (realityEye[j] - shownEye[j]) * k;
-        shownYaw += std::remainder(realityYaw - shownYaw, 2 * M_PI) * k;
-        shownPitch += (realityPitch - shownPitch) * k;
+        if (flight.dur > 0 && flight.t0 < 0) {
+          // Ω-XXVII flight: from the shown pose to the requested one; horizontal linear, height logarithmic
+          flight.on = true; flight.t0 = now; flight.e0 = shownEye; flight.e1 = realityEye;
+          flight.y0 = shownYaw; flight.y1 = shownYaw + std::remainder(realityYaw - shownYaw, 2 * M_PI); flight.p0 = shownPitch; flight.p1 = realityPitch;
+        }
+        if (flight.on) {
+          const double u = std::clamp((now - flight.t0) / flight.dur, 0.0, 1.0), e = u * u * (3 - 2 * u);
+          for (int j : {0, 2}) shownEye[j] = flight.e0[j] + (flight.e1[j] - flight.e0[j]) * e;
+          const double a0 = std::log(std::max(flight.e0[1], 0.0) + 2.0), a1 = std::log(std::max(flight.e1[1], 0.0) + 2.0);
+          shownEye[1] = std::exp(a0 + (a1 - a0) * e) - 2.0;
+          shownYaw = flight.y0 + (flight.y1 - flight.y0) * e;
+          shownPitch = flight.p0 + (flight.p1 - flight.p0) * e;
+          if (u >= 1.0) { flight.on = false; flight.dur = 0; }
+        } else {
+          const double k = active.reduced_motion ? 1.0 : 1 - std::exp(-dt * 14.0);
+          for (int j = 0; j < 3; j++) shownEye[j] += (realityEye[j] - shownEye[j]) * k;
+          shownYaw += std::remainder(realityYaw - shownYaw, 2 * M_PI) * k;
+          shownPitch += (realityPitch - shownPitch) * k;
+        }
         const float eye[3] = {float(shownEye[0]), float(shownEye[1]), float(shownEye[2])};
         const float fwd[3] = {float(-std::sin(shownYaw) * std::cos(shownPitch)), float(std::sin(shownPitch)), float(-std::cos(shownYaw) * std::cos(shownPitch))};
         const float tgt[3] = {eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]}, up[3] = {0, 1, 0};
         renderer.set_fov_y(float(realityFov * M_PI / 180));
-        renderer.set_clip_distances(.03f, 400.f);
-        renderer.set_camera_look_at(eye, tgt, up);
+        if (planet) {
+          // Ω-XXVII: the camera in the anchor's render frame drives the planetary terrain (double precision ECEF)
+          namespace sp = storm::planet;
+          const auto &fr = planet->frame();
+          storm::planet::TerrainCamera tc;
+          tc.eye = fr.from_render({shownEye[0], shownEye[1], shownEye[2]});
+          const double reach = std::max(10.0, shownEye[1]);
+          tc.target = fr.from_render({shownEye[0] + fwd[0] * reach, shownEye[1] + fwd[1] * reach, shownEye[2] + fwd[2] * reach});
+          tc.up = std::fabs(fwd[1]) > .995f ? fr.dir_from_render({std::sin(shownYaw), 0, std::cos(shownYaw) * -1.0}) : fr.dir_from_render({0, 1, 0});
+          tc.fov_y_rad = realityFov * M_PI / 180;
+          tc.width = captureW; tc.height = captureH;
+          {
+            // Ω-XXVII predictive streaming: extrapolate the camera 0.75 s along its current motion (flights included)
+            static sp::Vec3d prevEye = tc.eye, prevTgt = tc.target;
+            const double k = 0.75 / std::max(dt, 1e-3);
+            if (sp::norm(sp::sub(tc.eye, prevEye)) > 1e-3) {
+              tc.has_prediction = true;
+              tc.predicted_eye = sp::add(tc.eye, sp::mul(sp::sub(tc.eye, prevEye), k));
+              tc.predicted_target = sp::add(tc.target, sp::mul(sp::sub(tc.target, prevTgt), k));
+            }
+            prevEye = tc.eye; prevTgt = tc.target;
+          }
+          planetFrame = planet->update(tc);
+          renderer.set_clip_distances(planetFrame.near_m, planetFrame.far_m);
+          renderer.set_camera_look_at(planetFrame.eye, planetFrame.target, planetFrame.up);
+          renderer.set_planet_frame(planetFrame.planet_centre, 6371.0, planetFrame.km_per_unit);
+          const double above = planetFrame.altitude_m - fr.anchor.h;
+          if (planetFrame.altitude_m > 40000.0) { const double obs[3] = {planetFrame.target[0], planetFrame.target[1], planetFrame.target[2]}; renderer.set_lighting_observer(obs); }
+          else renderer.set_lighting_observer(nullptr);
+          if (planetLightAlt < 0 || std::fabs(std::log((above + 10) / (planetLightAlt + 10))) > .05) { renderer.apply_atmospheric_lighting(1.f); planetLightAlt = above; }
+          // anchor-frame content (district, captures, proxies) only near the ground and never in the far frame
+          const bool show = !planetFrame.far_mode && above < reality.planet.showBelow;
+          const bool ring = show && above < 450.0;   // the illustrative context ring beyond the mapped tile: street scale only
+          if (show != planetContentShown || ring != planetRingShown) {
+            if (auto *surfaces = contexts.surfaces())
+              for (auto &sf : *surfaces) {
+                float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                for (size_t k = 0; k + 2 < sf.mesh.positions.size(); k += 3)
+                  for (int j = 0; j < 3; j++) { lo[j] = std::min(lo[j], sf.mesh.positions[k + j]); hi[j] = std::max(hi[j], sf.mesh.positions[k + j]); }
+                const bool isRing = lo[0] < -100 || hi[0] > 500 || lo[2] < -500 || hi[2] > 100;
+                renderer.set_visible(sf.id, isRing ? ring : show);
+              }
+            if (show) applyBase();
+            for (auto &rep : reality.reps) if (rep.cloud) renderer.set_splat_visible(rep.cloud, show);
+            planetContentShown = show;
+            planetRingShown = ring;
+          }
+        } else {
+          renderer.set_clip_distances(.03f, reality.base.present ? float(reality.base.far) : 400.f);
+          renderer.set_camera_look_at(eye, tgt, up);
+        }
         static std::array<double, 3> lastEye = shownEye;
         const double vel[3] = {(shownEye[0] - lastEye[0]) / std::max(dt, 1e-3), (shownEye[1] - lastEye[1]) / std::max(dt, 1e-3), (shownEye[2] - lastEye[2]) / std::max(dt, 1e-3)};
         lastEye = shownEye;
         const bool fading = reality.update(renderer, dt, active.realityFadeMs / 1000.0, active.reduced_motion, shownEye.data(), vel);
+        if (planet && !planetContentShown) {
+          // Ω-XXVII: above the district every anchor-frame mesh (procedural fallbacks, proxies) is hidden too — a
+          // courtyard fallback box drawn over the planet read as a pale square from kilometres up
+          for (auto &rep : reality.reps) for (auto m : rep.meshes) renderer.set_visible(m, false);
+          for (auto &px : reality.proxies) if (!(px.mesh == storm::RenderObjectId{})) renderer.set_visible(px.mesh, false);
+        }
         need(renderer.render_frame(dt), renderer.error());
         const bool moving = fading || std::abs(realityYaw - shownYaw) > 1e-3 || std::abs(realityPitch - shownPitch) > 1e-3 ||
                             std::abs(realityEye[0] - shownEye[0]) + std::abs(realityEye[1] - shownEye[1]) + std::abs(realityEye[2] - shownEye[2]) > 1e-3;
@@ -1499,6 +1684,19 @@ int main(int argc, char **argv) {
           const double p95 = v.empty() ? 0 : v[size_t(.95 * double(v.size() - 1))];
           const double fps = publishTimes.size() > 1 ? double(publishTimes.size() - 1) / std::max(1e-6, publishTimes.back() - publishTimes.front()) : 0;
           try { save(out / "reality-status.json", reality.status(renderer, fps, p95)); } catch (const std::exception &) {}
+          if (planet) {
+            const auto &ps = planet->stats();
+            const auto g = storm::planet::ecef_to_geodetic(planet->frame().from_render({shownEye[0], shownEye[1], shownEye[2]}));
+            std::ostringstream pj;
+            pj.precision(10);
+            pj << "{\"schema\":\"finalverse.planet-status/1\",\"lon\":" << g.lon_deg << ",\"lat\":" << g.lat_deg << ",\"altitude_m\":" << planetFrame.altitude_m
+               << ",\"above_anchor_m\":" << planetFrame.altitude_m - planet->frame().anchor.h << ",\"ground_m\":" << planetFrame.ground_m << ",\"far_mode\":" << (planetFrame.far_mode ? "true" : "false")
+               << ",\"selected\":" << ps.selected << ",\"resident\":" << ps.resident << ",\"loading\":" << ps.loading << ",\"deepest_level\":" << ps.deepest
+               << ",\"first_ready_ms\":" << ps.first_ready_ms << ",\"stale\":" << ps.stale << ",\"refused\":" << ps.refused << ",\"uploads\":" << ps.uploads << ",\"evictions\":" << ps.evictions << ",\"content_shown\":" << (planetContentShown ? "true" : "false")
+               << ",\"flight\":" << (flight.on ? "true" : "false") << ",\"fps\":" << fps << ",\"frame_ms_p95\":" << p95
+               << ",\"attribution\":\"Imagery: NASA GIBS (Blue Marble NG; HLS S30, contains modified Copernicus Sentinel data). Terrain: Terrain Tiles on AWS (SRTM, GMTED2010, ETOPO1)\"}";
+            try { save(out / "planet-status.json", pj.str()); } catch (const std::exception &) {}
+          }
         }
         pace();
         continue;

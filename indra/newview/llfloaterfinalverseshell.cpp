@@ -314,6 +314,14 @@ std::string L(const std::string& key)
         { "mode.engineering", { "Measured samples and validated proxies", "测量样本与已验证代理" } },
         { "mode.evidence", { "Sources, capture coverage and uncertainty", "数据来源、采集覆盖与不确定性" } },
         { "reality.title", { "PHOTOGRAPHIC REALITY", "实景重建" } },
+        { "earth.title", { "LIVING EARTH", "实景地球" } },
+        { "earth.above", { "above ground", "离地" } },
+        { "earth.flying", { "flying", "飞行中" } },
+        { "earth.planet", { "Planet", "行星" } },
+        { "earth.region", { "Region", "区域" } },
+        { "earth.metro", { "Metropolis", "都市" } },
+        { "earth.neighborhood", { "Neighborhood", "街区" } },
+        { "earth.street", { "Street", "街道" } },
         { "captured", { "CAPTURED", "实景采集" } }, { "approx", { "APPROX. REGISTERED", "近似配准" } }, { "registered", { "REGISTERED", "已配准" } },
         { "unregistered", { "UNREGISTERED", "未配准" } },
         { "inspector", { "CAPTURED SURFACE", "采集表面" } }, { "surface", { "Surface", "表面" } }, { "entity", { "Entity", "实体" } },
@@ -440,6 +448,13 @@ struct Model
         double fps = 0, p95 = 0, sortMs = 0, switchMs = 0, loadMs = 0;
         uint64_t splatsDrawn = 0, splatsResident = 0, staleSort = 0;
         std::string walkNote, photos;
+        // Ω-XXVII Living Earth: the scene's anchor on the planetary terrain
+        bool planet = false, planetFar = false, contentShown = true, flying = false;
+        double lon = 0, lat = 0, aboveM = 0, planetFps = 0;
+        int revision = 0;                // Ω-XXVII: bumped when the scene description was recompiled (semantic decisions)
+        double flightS = 0;              // one-shot: the next pose write asks the renderer for a flight of this length
+        std::string planetLabel, attribution;
+        uint32_t planetDeepest = 0, planetResident = 0;
     } reality;
     // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
     struct GeoPick { std::string id; std::vector<std::pair<std::string, std::string>> rows; std::string status; };
@@ -452,6 +467,11 @@ struct Model
     std::string walkNote;
     // spatial service
     bool spatialUp = false;
+    // Ω-XXVII connectivity truth: was a spatial service configured at all (FINALVERSE_SPATIAL_ENDPOINT), when did
+    // it last answer / first fail, and is the world on screen a local draft or a cached captured scene.
+    bool spatialConfigured = false, localDraft = false;
+    double spatialDownForS = 0;
+    uint64_t spatialReconnects = 0;
     std::string spatialError, server, scopes;
     uint64_t edition = 0, calls = 0;
     double lastCallMs = 0, navigateMs = 0, resolveMs = 0;
@@ -534,6 +554,8 @@ struct Engine
     Clock::time_point creationStarted = Clock::now();
     bj::object creationPreview;
     uint16_t spatialPort = 7871;
+    Clock::time_point spatialDownSince{};
+    bool everConnected = false;
     bool reducedMotion = false;
     struct Cas { std::string fwdDir, fwdFile, objects; };
     std::map<std::string, Cas> cas;
@@ -583,6 +605,7 @@ struct Engine
         auto env = [](const char* k) { const char* v = std::getenv(k); return v ? std::string(v) : std::string(); };
         if (auto h = env("FINALVERSE_SPATIAL_ENDPOINT"); !h.empty())
         {
+            model.spatialConfigured = true;
             auto c = h.rfind(':');
             spatialHost = h.substr(0, c);
             spatialPort = (uint16_t)std::atoi(h.substr(c + 1).c_str());
@@ -604,6 +627,7 @@ struct Engine
         localSiteFwd = env("FINALVERSE_LOCAL_SITE_FWD");
         localSiteCas = env("FINALVERSE_LOCAL_SITE_CAS");
         if (!localSiteFwd.empty() && startEntity.empty()) startEntity = "local-site";
+        model.localDraft = !localSiteFwd.empty();
         try
         {
             auto j = bj::parse(readSmall(casMapFile, 65536)).as_object();
@@ -637,6 +661,8 @@ struct Engine
                 LL_INFOS("FinalverseShell") << "spatial service unavailable: " << fv_spatial_status_text(s) << " " << err << LL_ENDL;
             model.spatialUp = false;
             model.spatialError = std::string(fv_spatial_status_text(s)) + ": " + err;
+            if (spatialDownSince == Clock::time_point{}) spatialDownSince = Clock::now();
+            model.spatialDownForS = std::chrono::duration<double>(Clock::now() - spatialDownSince).count();
             client = nullptr;
             return false;
         }
@@ -650,6 +676,10 @@ struct Engine
             model.scopes = sc.empty() ? "public" : sc;
         }
         catch (const std::exception&) {}
+        if (spatialDownSince != Clock::time_point{} || everConnected) model.spatialReconnects += everConnected ? 1 : 0;
+        everConnected = true;
+        spatialDownSince = {};
+        model.spatialDownForS = 0;
         model.spatialUp = true;
         model.spatialError.clear();
         LL_INFOS("FinalverseShell") << "spatial service " << spatialHost << ":" << spatialPort << " " << model.server << " edition " << model.edition << LL_ENDL;
@@ -2504,6 +2534,8 @@ struct Engine
     std::vector<RealityBox> realityBoxes;
     double realityWalkMin[3]{ -1e9, -1e9, -1e9 }, realityWalkMax[3]{ 1e9, 1e9, 1e9 };
     uint64_t realityPickSeq = 0, realityPickSeen = 0;
+    std::deque<int> journeyStops;          // Ω-XXVII: pending scale stops of an "orbit to street" journey
+    Clock::time_point journeyNext{};
     Clock::time_point realityLastStatus{};
     std::string realityDefault = std::getenv("FINALVERSE_REALITY_SCENE") ? std::getenv("FINALVERSE_REALITY_SCENE") : "";
     void writeReality(bool withPick = false, double nx = 0, double ny = 0)
@@ -2511,6 +2543,8 @@ struct Engine
         if (!privateDir(frames)) { toast("Storm renderer directory unavailable"); return; }
         auto& r = model.reality;
         bj::object rp{ { "scene", r.scene }, { "mode", r.mode }, { "eye", bj::array{ r.eye[0], r.eye[1], r.eye[2] } }, { "yaw", r.yaw }, { "pitch", r.pitch }, { "fov_deg", r.fov } };
+        if (r.flightS > 0) { rp["flight_s"] = r.flightS; r.flightS = 0; }
+        if (r.revision > 0) rp["revision"] = r.revision;
         if (withPick) rp["pick"] = bj::object{ { "ndc", bj::array{ nx, ny } }, { "sequence", ++realityPickSeq } };
         bj::object ctl{ { "schema", "finalverse.storm-scene-context/0.3" }, { "sequence", ++model.controlSeq }, { "context", "4f9d0c8e-0000-5000-8000-0000000000d4" },
                         { "kind", "reality" }, { "transition", "none" }, { "reality", rp } };
@@ -2538,6 +2572,11 @@ struct Engine
                 r.registration = str(f->as_object(), "registration", "unregistered");
             }
             r.note = str(d, "note");
+            if (auto* pl = d.if_contains("planet"); pl && pl->is_object())
+            {
+                r.planet = true;
+                r.planetLabel = str(pl->as_object(), "label", r.title);
+            }
             if (auto* st = d.if_contains("start"); st && st->is_object())
             {
                 auto& so = st->as_object();
@@ -2616,6 +2655,27 @@ struct Engine
             if (std::abs(X) < b.s[0] / 2 + rad && std::abs(Z) < b.s[2] / 2 + rad) return true;
         }
         return false;
+    }
+    // Ω-XXVII: scripted / UI flight to a pose (render frame of the scene anchor; height may reach orbit)
+    void realityFly(double x, double y, double z, double yaw, double pitch, double seconds)
+    {
+        auto& r = model.reality;
+        if (!r.active) return;
+        r.eye[0] = x; r.eye[1] = y; r.eye[2] = z; r.yaw = yaw; r.pitch = pitch;
+        r.flightS = std::clamp(seconds, 0.0, 120.0);
+        LL_INFOS("FinalverseShell") << "reality fly to " << x << "," << y << "," << z << " in " << seconds << " s" << LL_ENDL;
+        writeReality();
+    }
+    // the five scale stops of the Living Earth journey, above the anchor's district centre
+    void realityScaleStop(int stop)
+    {
+        static const double heights[] = { 12000000.0, 120000.0, 12000.0, 1200.0 };
+        if (stop >= 0 && stop < 4)
+        {
+            const double h = heights[stop];
+            realityFly(200, h, -200 + h * .42, 0.0, -1.17, stop == 0 ? 6.0 : 4.0);
+        }
+        else realityFly(66.34, 1.65, -152.96, -1.178, -.05, 4.0);
     }
     void realityMove(double forward, double strafe, double up)
     {
@@ -2715,11 +2775,31 @@ struct Engine
                     if (act.rfind("rmode:", 0) == 0) realityMode(act.substr(6));
                     else if (act == "measure:on") { model.reality.measuring = true; model.reality.measurePoints = 0; model.reality.measureDist = -1; }
                     else if (act.rfind("photos:", 0) == 0) model.reality.photos = act.substr(7);
+                    else if (act.rfind("rscale:", 0) == 0) realityScaleStop(std::atoi(act.c_str() + 7));
+                    else if (act == "rreload") { ++model.reality.revision; model.reality.pick = Model::Reality::Pick{}; writeReality(); }
+                    else if (act.rfind("rjourney:", 0) == 0)
+                    {
+                        // Ω-XXVII: a queued journey of scale stops, each flight started when the previous one ends
+                        journeyStops.clear();
+                        std::istringstream js(act.substr(9));
+                        std::string tok;
+                        while (std::getline(js, tok, ',')) journeyStops.push_back(std::atoi(tok.c_str()));
+                        journeyNext = Clock::now();
+                    }
                 }
             LL_INFOS("FinalverseShell") << "reality answer op=" << c.operation << " planner=" << c.model << " facts=" << c.facts.size() << " seconds=" << fmt(c.planSeconds, 2) << LL_ENDL;
             fs::remove(p);
         }
         catch (...) {}
+    }
+    void pollJourney()
+    {
+        if (journeyStops.empty() || !model.reality.active || Clock::now() < journeyNext) return;
+        const int stop = journeyStops.front();
+        journeyStops.pop_front();
+        realityScaleStop(stop);
+        // each stop: its flight (6 s to orbit, 4 s otherwise) plus a short dwell so tiles refine before moving on
+        journeyNext = Clock::now() + std::chrono::milliseconds(stop == 0 ? 8000 : 6500);
     }
     void pollReality()
     {
@@ -2801,6 +2881,17 @@ struct Engine
                 model.navigating = false;
             }
             catch (...) {}
+            if (r.planet)
+                try
+                {
+                    auto pd = bj::parse(readSmall(fs::path(frames) / "planet-status.json", 1 << 16)).as_object();
+                    r.lon = num(pd.at("lon")); r.lat = num(pd.at("lat")); r.aboveM = num(pd.at("above_anchor_m"));
+                    r.planetFar = pd.at("far_mode").as_bool(); r.contentShown = pd.at("content_shown").as_bool(); r.flying = pd.at("flight").as_bool();
+                    r.planetDeepest = (uint32_t)num(pd.at("deepest_level")); r.planetResident = (uint32_t)num(pd.at("resident"));
+                    r.planetFps = num(pd.at("fps"));
+                    r.attribution = str(pd, "attribution");
+                }
+                catch (...) {}
         }
     }
 
@@ -2835,6 +2926,7 @@ struct Engine
             tickLive();
             tickFrames();
             pollAi();
+            pollJourney();
             pollCreation();
             pollPublisher();
             pollGenesis();
@@ -3482,8 +3574,17 @@ void LLFloaterFinalverseShell::draw()
     // Status pill: live world + spatial service.
     {
         const auto state = v->live.state;
-        std::string label = "SPATIAL OFFLINE";
-        LLColor4 col = T.bad;
+        // Ω-XXVII: never an unexplained "offline". Without a configured spatial service the world on screen is
+        // local (a cached captured scene or a local draft) and says so in a neutral colour; a configured service
+        // that stopped answering is "reconnecting" (warn), and "unreachable" (bad) only after 15 s of failures.
+        std::string label = "OFFLINE";
+        LLColor4 col = T.ink2;
+        if (!v->spatialUp)
+        {
+            if (!v->spatialConfigured) { label = v->localDraft ? "LOCAL DRAFT" : v->reality.active ? "OFFLINE · CACHED" : "OFFLINE"; col = T.ink2; }
+            else if (v->spatialDownForS < 15.0) { label = "RECONNECTING"; col = T.warn; }
+            else { label = "SPATIAL UNREACHABLE"; col = T.bad; }
+        }
         if (v->spatialUp)
         {
             if (!v->liveConfigured) { label = "CONNECTED"; col = T.live; }
@@ -3494,6 +3595,7 @@ void LLFloaterFinalverseShell::draw()
         }
         // Ω-XXII progressive disclosure: revision counters and editions are for Analyze/Develop
         std::string detail = m->mode == Mode::Explore ? (v->liveConfigured ? std::string("living world") : std::string()) : v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
+        if (!v->spatialUp && m->mode == Mode::Explore) detail = !v->spatialConfigured ? (v->reality.active ? "captured scene · no service configured" : "no service configured") : "retrying every 2 s";
         if (m->mode == Mode::Develop && v->spatialUp) detail += " · ed " + std::to_string(v->edition);
         const S32 pw = width(label, 0, true) + width(detail, 0) + 54, px = W - 20 - pw;
         // Ω-XXII quality profile pill: visible, controllable, and honest about what the renderer applied
@@ -4065,6 +4167,11 @@ void LLFloaterFinalverseShell::draw()
         S32 y1 = y, y2 = y, y3 = y;
         const S32 x1 = dl + 18, x2 = x1 + col, x3 = x2 + col;
         text("FVP DOMAIN 4 · SpatialDB", x1, y1, T.ink, 0, true); y1 -= 20;
+        // Ω-XXVII connectivity truth (what is configured, what answers, what the world on screen is)
+        kv(x1, y1, "connection", v->spatialUp ? "live service" : !v->spatialConfigured ? "none configured (intentional offline)" : "configured, not answering · " + fmt(v->spatialDownForS, 0) + " s",
+           v->spatialUp ? T.live : !v->spatialConfigured ? T.ink2 : T.warn);
+        kv(x1, y1, "world on screen", v->localDraft ? "local draft" : v->reality.active ? "cached captured scene" : v->spatialUp ? "published catalog" : "native / cached");
+        kv(x1, y1, "reconnects", std::to_string(v->spatialReconnects));
         kv(x1, y1, "server", v->server);
         kv(x1, y1, "catalog edition", std::to_string(v->edition));
         kv(x1, y1, "scopes", v->scopes);
@@ -4233,7 +4340,21 @@ void LLFloaterFinalverseShell::draw()
         const bool terminal = ai.stage == "done" || ai.stage == "refused" || ai.stage == "cancelled";
         if (terminal && finishedId != ai.id + ai.stage) { finishedId = ai.id + ai.stage; finishedAt = t; }
         const bool expired = terminal && t - finishedAt > (ai.answer.empty() ? 20.0 : 60.0);
-        if (!ai.stage.empty() && !expired && !ai.answer.empty())
+        // Ω-XXVII: a navigation answer steps aside after a moment — the world it flies through is the result.
+        // It folds into a one-line chip above the ask bar (click to expand again).
+        static std::string expandedNav;
+        const bool navOp = ai.v2 && ai.operation == "NavigateGeographic";
+        const bool compactNav = navOp && terminal && t - finishedAt > 3.5 && expandedNav != ai.id;
+        if (compactNav && !expired && !ai.answer.empty())
+        {
+            const std::string line = "✓  " + ai.query + "   ·   " + ai.operation + " · presentation only";
+            const S32 pw = width(line, 0) + 40, pl = (W - pw) / 2, pb = chipY + 26, pt = pb + 34;
+            panel(pl, pt, pl + pw, pb, 17.f, true);
+            text(line, pl + 20, pb + 12, T.ink2, 0);
+            if (m->focused("ai-chip")) focusRing(LLRect(pl, pt, pl + pw, pb), 16);
+            m->hit(LLRect(pl, pt, pl + pw, pb), [id = ai.id] { expandedNav = id; }, "ai-chip");
+        }
+        else if (!ai.stage.empty() && !expired && !ai.answer.empty())
         {
             // Grounded answer: the model's wording, then the catalog facts it may use, each with its class.
             const S32 cl2 = barL, cr2 = barR, cb2 = chipY + 22 + (c.domain == "engineering" && m->mode != Mode::Develop ? 56 : 0);
@@ -4422,7 +4543,7 @@ void LLFloaterFinalverseShell::draw()
         text(l1, W / 2, tt - 54, T.ink, 2, true, LLFontGL::HCENTER);
         text(l2, W / 2, tt - 74, T.ink2, 0, false, LLFontGL::HCENTER);
     }
-    else if (v->spatialError.size() && !v->spatialUp)
+    else if (v->spatialError.size() && !v->spatialUp && v->spatialConfigured)
     {
         const std::string l1 = "Spatial service unreachable", l2 = v->spatialError + " · retrying every 2 s";
         if (v->reality.active) {}  // Ω-XXVI: a captured scene is local; the catalog notice would cover the representation dock
@@ -4490,16 +4611,51 @@ void LLFloaterFinalverseShell::draw()
         const auto& R = v->reality;
         static const char* modes[] = { "auto", "photographic", "procedural", "engineering", "evidence" };
         const LLColor4 modeCol[] = { T.accent, T.authentic, T.violet, T.derived, T.demo };
+        const bool earthView = R.planet && !R.contentShown;   // Ω-XXVII: above the district, the planet is the representation
         // scene card (top-left, under the wordmark)
         {
-            const S32 l = 24, t = H - 132, w = std::max({ width(R.title, 1, true), width(R.chips, 0), width(L("reality.title"), 0, true) }) + 40;
+            std::string head = L("reality.title"), title = R.title, chips = R.chips;
+            LLColor4 headCol = T.authentic;
+            if (earthView)
+            {
+                auto km = [](double m) { std::ostringstream o; o.setf(std::ios::fixed); if (m >= 10000) { o.precision(0); o << m / 1000 << " km"; } else if (m >= 1000) { o.precision(1); o << m / 1000 << " km"; } else { o.precision(0); o << m << " m"; } return o.str(); };
+                std::ostringstream ll; ll.setf(std::ios::fixed); ll.precision(3);
+                ll << std::fabs(R.lat) << (R.lat >= 0 ? "°N" : "°S") << "  ·  " << std::fabs(R.lon) << (R.lon >= 0 ? "°E" : "°W");
+                head = L("earth.title"); headCol = T.accent;
+                title = R.planetLabel;
+                chips = ll.str() + "  ·  " + km(std::max(R.aboveM, 0.0)) + " " + L("earth.above") + (R.flying ? "  ·  " + L("earth.flying") : "");
+            }
+            const S32 l = 24, t = H - 132, w = std::max({ width(title, 1, true), width(chips, 0), width(head, 0, true) }) + 40;
             panel(l, t, l + w, t - 78, 14.f, true);
-            dot((F32)l + 20, (F32)t - 18, 3.5f, T.authentic);
-            text(L("reality.title"), l + 30, t - 23, T.authentic, 0, true);
-            text(R.title, l + 16, t - 47, T.ink, 1, true);
-            text(R.chips, l + 16, t - 67, T.ink3, 0);
+            dot((F32)l + 20, (F32)t - 18, 3.5f, headCol);
+            text(head, l + 30, t - 23, headCol, 0, true);
+            text(title, l + 16, t - 47, T.ink, 1, true);
+            text(chips, l + 16, t - 67, T.ink3, 0);
+        }
+        // Ω-XXVII scale ladder (right edge): the journey's semantic stops; click to fly there
+        if (R.planet)
+        {
+            static const char* stops[] = { "earth.planet", "earth.region", "earth.metro", "earth.neighborhood", "earth.street" };
+            static const double stopH[] = { 12000000.0, 120000.0, 12000.0, 1200.0, 1.65 };
+            const double la = std::log10(std::max(R.aboveM, 1.0));
+            int cur = 4;
+            for (int i = 0; i < 5; ++i) if (la >= std::log10(stopH[i]) - .5) { cur = i; break; }
+            const S32 rx = W - 40, top = H / 2 + 120, step = 60;
+            for (int i = 0; i < 5; ++i)
+            {
+                const S32 y = top - i * step;
+                if (i < 4) gl_rect_2d(rx - 1, y - 6, rx + 1, y - step + 6, alpha(T.ink3, .35f), true);
+                const bool sel = i == cur;
+                dot((F32)rx, (F32)y, sel ? 6.f : 4.f, sel ? T.accent : alpha(T.ink2, .7f));
+                text(L(stops[i]), rx - 14, y - 5, sel ? T.ink : T.ink3, 0, sel, LLFontGL::RIGHT);
+                const std::string id = std::string("scale-") + std::to_string(i);
+                if (m->focused(id)) focusRing(LLRect(rx - 150, y + 12, rx + 12, y - 12), 10);
+                m->hit(LLRect(rx - 150, y + 14, rx + 14, y - 14), [eng, i] { eng->post([eng, i] { eng->realityScaleStop(i); }); }, id);
+            }
+            if (!R.attribution.empty()) text(R.attribution, 24, 104, alpha(T.ink3, .8f), 0);
         }
         // representation dock (bottom centre): the world stays the canvas
+        if (!earthView)
         {
             const S32 segW = compact ? 104 : 126, n = 5, totalW = segW * n, x0 = (W - totalW) / 2, y0 = 192, y1 = 156;
             panel(x0 - 6, y0 + 6, x0 + totalW + 6, y1 - 6, 21.f, true);
@@ -5240,6 +5396,8 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "rmode") eng->post([eng, arg] { eng->realityMode(arg); });
         else if (cmd == "rmove") eng->post([eng, arg] { double f = 0, s2 = 0, u = 0; std::istringstream(arg) >> f >> s2 >> u; eng->realityMove(f, s2, u); });
         else if (cmd == "rlook") eng->post([eng, arg] { double y2 = 0, p2 = 0; std::istringstream(arg) >> y2 >> p2; eng->realityLook(y2, p2); });
+        else if (cmd == "rfly") eng->post([eng, arg] { double x = 0, y = 0, z = 0, yw = 0, pt = 0, sec = 4; std::istringstream(arg) >> x >> y >> z >> yw >> pt >> sec; eng->realityFly(x, y, z, yw, pt, sec); });
+        else if (cmd == "rscale") eng->post([eng, arg] { eng->realityScaleStop(std::atoi(arg.c_str())); });
         else if (cmd == "rpose") eng->post([eng, arg] { auto& r = eng->model.reality; std::istringstream(arg) >> r.eye[0] >> r.eye[1] >> r.eye[2] >> r.yaw >> r.pitch; eng->writeReality(); });
         else if (cmd == "rpick") eng->post([eng, arg] { double px = 0, py = 0; std::istringstream(arg) >> px >> py; eng->realityPick(px, py); });
         else if (cmd == "rmeasure") eng->post([eng, arg] { auto& r = eng->model.reality; r.measuring = arg != "off"; r.measurePoints = 0; r.measureDist = -1; });
