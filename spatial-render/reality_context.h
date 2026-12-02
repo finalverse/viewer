@@ -71,7 +71,17 @@ struct RealityRep {
   std::chrono::steady_clock::time_point loadStart{};
 };
 
+// Solver samples are local presentation data in the scene frame. The solver owns time
+// integration. The renderer interpolates translations and shares them with picking.
+struct RealityMotion {
+  std::vector<std::array<float, 3>> centres;
+  std::vector<float> yaw;
+  double hz = 0;
+  double cursor = 0;
+};
+
 struct RealityProxy {
+  RealityMotion motion;
   std::string entity, label, cls, state, evidence;
   std::vector<std::string> modes;   // empty: procedural (solid), engineering / evidence (translucent)
   double confidence = 0;
@@ -106,6 +116,12 @@ class RealityScene {
  public:
   RealityBase base;
   RealityPlanet planet;
+  std::string weather = "clear";
+  float wetness = 0.f;
+  unsigned wetSurfaces = 0, waterPatches = 0;
+  storm::RenderObjectId waterMesh{};
+  storm::RenderObjectId rainMesh{};
+  double rainPhase = 0;
   size_t baseSuppressed = 0, baseSurfaces = 0;   // Ω-XXVII status: generated surfaces hidden under captures / total
   std::string path, id, title, frameId, units, registration, mode = "auto", effective = "photographic";
   std::array<double, 3> startEye{0, 1.6, 0};
@@ -129,6 +145,12 @@ class RealityScene {
     }
     for (auto &p : proxies)
       if (!(p.mesh == storm::RenderObjectId{})) r.remove_object(p.mesh);
+    if (!(rainMesh == storm::RenderObjectId{})) r.remove_object(rainMesh);
+    rainMesh = {};
+    if (!(waterMesh == storm::RenderObjectId{})) r.remove_object(waterMesh);
+    waterMesh = {};
+    waterPatches = 0;
+    rainPhase = 0;
     reps.clear();
     proxies.clear();
     active = false;
@@ -238,6 +260,32 @@ class RealityScene {
       if (pl.HasMember("show_below_m")) this->planet.showBelow = std::clamp(pl["show_below_m"].GetDouble(), 50.0, 1e6);
       if (pl.HasMember("sse_px")) this->planet.ssePx = std::clamp(pl["sse_px"].GetDouble(), 1.0, 16.0);
       if (pl.HasMember("site")) { auto st4 = nums(pl["site"], 4, "planet site"); for (int i = 0; i < 4; ++i) this->planet.site[size_t(i)] = st4[size_t(i)]; }
+    }
+    weather = str(d, "weather_preview", "clear");
+    need(weather == "clear" || weather == "rain" || weather == "dusk", "weather preview");
+    wetness = weather == "rain" ? .85f : 0.f;
+    wetSurfaces = 0;
+    if (weather == "rain") {
+      // One bounded emissive-neutral batch of illustrative rain streaks in a camera-local patch.
+      std::vector<float> positions;
+      std::vector<uint32_t> indices;
+      auto fraction = [](unsigned i, unsigned n) { return float(i % n) / float(n); };
+      for (unsigned i = 0; i < 192; ++i) {
+        float x = 16.f * (fraction(i * 173, 197) - .5f);
+        const float y = 7.f * fraction(i * 29, 193) - 2.f;
+        const float z = 16.f * (fraction(i * 73, 199) - .5f);
+        const auto start = uint32_t(positions.size() / 3);
+        const float width = .009f, length = .17f;
+        positions.insert(positions.end(), {x, y, z, x + width, y, z,
+                                           x + .03f, y - length, z,
+                                           x, y, z + width});
+        indices.insert(indices.end(), {start, start + 1, start + 2, start, start + 2, start + 3});
+      }
+      const float colour[3]{.57f, .64f, .74f};
+      rainMesh = r.add_surface(positions.data(), positions.size()/3, indices.data(), indices.size(), colour, true, .65f, 0.f);
+      need(!(rainMesh == storm::RenderObjectId{}), "rain batch");
+      r.set_opacity(rainMesh, .40f);
+      r.set_visible(rainMesh, false);
     }
     const auto base = std::filesystem::path(file).parent_path();
     need(d.HasMember("representations") && d["representations"].IsArray() && d["representations"].Size() <= 64, "representations list");
@@ -356,17 +404,41 @@ class RealityScene {
         p.confidence = v.HasMember("confidence") ? std::clamp(v["confidence"].GetDouble(), 0.0, 1.0) : 0.0;
         auto c = nums(v["centre"], 3, "centre"), s = nums(v["size"], 3, "size");
         for (int i = 0; i < 3; ++i) { p.c[i] = c[size_t(i)]; p.s[i] = std::max(s[size_t(i)], .01f); }
+        if (v.HasMember("motion")) {
+          const auto &track = v["motion"];
+          need(track.IsObject() && str(track, "schema") == "finalverse.proxy-motion/1", "motion schema");
+          need(track.HasMember("hz") && track["hz"].IsUint() && track["hz"].GetUint() >= 1 &&
+               track["hz"].GetUint() <= 240, "motion sample rate");
+          need(track.HasMember("centres") && track["centres"].IsArray() && track["centres"].Size() >= 2 &&
+               track["centres"].Size() <= 2049, "motion sample count");
+          p.motion.hz = track["hz"].GetUint();
+          for (const auto &sample : track["centres"].GetArray()) {
+            const auto xyz = nums(sample, 3, "motion centre");
+            p.motion.centres.push_back({xyz[0], xyz[1], xyz[2]});
+          }
+          if (track.HasMember("yaw_radians"))
+            p.motion.yaw = nums(track["yaw_radians"], p.motion.centres.size(), "motion yaw");
+          for (int i = 0; i < 3; ++i)
+            need(std::abs(p.c[i] - p.motion.centres.front()[i]) < .0001f, "motion start mismatch");
+        }
         p.yaw = v.HasMember("yaw_deg") ? float(v["yaw_deg"].GetDouble() * M_PI / 180) : 0.f;
         p.collision = v.HasMember("collision") && v["collision"].IsBool() && v["collision"].GetBool();
         p.modes = strs(v, "modes");
         if (v.HasMember("colour")) { auto col = nums(v["colour"], 3, "colour"); for (int i = 0; i < 3; ++i) p.col[i] = col[size_t(i)]; }
         std::vector<float> pos, nrm;
         std::vector<uint32_t> idx;
-        box(p.c, p.s, p.yaw, pos, nrm, idx);
+        const float origin[3]{};
+        const bool animated = !p.motion.centres.empty();
+        box(animated ? origin : p.c, p.s, animated ? 0.f : p.yaw, pos, nrm, idx);
         p.mesh = r.add_surface_shaded(pos.data(), nrm.data(), pos.size() / 3, idx.data(), idx.size(), p.col, false, .5f, 0.f, 0.f);
         need(!(p.mesh == storm::RenderObjectId{}), "proxy mesh: " + r.error());
+        if (animated) {
+          const float scale[3]{1, 1, 1};
+          p.yaw = p.motion.yaw.empty() ? p.yaw : p.motion.yaw.front();
+          need(r.set_pose(p.mesh, p.c, p.yaw, scale), "initial motion pose");
+        }
         r.set_visible(p.mesh, false);
-        proxies.push_back(p);
+        proxies.push_back(std::move(p));
       }
     }
     active = true;
@@ -559,11 +631,35 @@ class RealityScene {
     for (auto &rep : reps) go(rep.now, rep.target);
     for (auto &p : proxies) go(p.now, p.target);
     if (moving) apply(r);
+    for (auto &p : proxies) {
+      auto &track = p.motion;
+      if (track.centres.empty() || track.cursor >= double(track.centres.size() - 1)) continue;
+      track.cursor = std::min(double(track.centres.size() - 1), track.cursor + std::max(0.0, double(dt)) * track.hz);
+      const size_t i = size_t(track.cursor), next = std::min(i + 1, track.centres.size() - 1);
+      const float scale[3]{1, 1, 1};
+      for (int k = 0; k < 3; ++k) {
+        p.c[k] = track.centres[i][k] + float(track.cursor - double(i)) * (track.centres[next][k] - track.centres[i][k]);
+      }
+      if (!track.yaw.empty())
+        p.yaw = track.yaw[i] + float(track.cursor - double(i)) * std::remainder(track.yaw[next] - track.yaw[i], float(2 * M_PI));
+      need(r.set_pose(p.mesh, p.c, p.yaw, scale), "motion pose");
+      moving = true;
+    }
     if (switching && !moving) {
       switching = false;
       lastSwitchMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - switchStart).count();
     }
     return moving;
+  }
+
+  void update_weather(storm::Renderer &r, double dt, bool visible, bool reducedMotion, const double eye[3]) {
+    if (rainMesh == storm::RenderObjectId{}) return;
+    if (visible) {
+      if (!reducedMotion) rainPhase = std::fmod(rainPhase + dt * 4.0, 2.0);
+      const float offset[3]{float(eye[0]), float(eye[1] - rainPhase), float(eye[2])}, unit[3]{1, 1, 1};
+      r.set_transform(rainMesh, offset, unit);
+    }
+    r.set_visible(rainMesh, visible);
   }
 
   static bool ray_box(const float o[3], const float d[3], const RealityProxy &p, float &t) {
@@ -695,6 +791,22 @@ class RealityScene {
     w.Key("frame"); w.String(frameId.c_str());
     w.Key("units"); w.String(units.c_str());
     w.Key("registration"); w.String(registration.c_str());
+    w.Key("weather_preview"); w.String(weather.c_str());
+    w.Key("wetness"); w.Double(wetness);
+    w.Key("wet_surfaces"); w.Uint(wetSurfaces);
+    w.Key("water_patches"); w.Uint(waterPatches);
+    w.Key("preview_bodies"); w.StartArray();
+    for (const auto &p : proxies) {
+      if (p.motion.centres.empty()) continue;
+      w.StartObject();
+      w.Key("entity"); w.String(p.entity.c_str());
+      w.Key("sample"); w.Uint(unsigned(p.motion.cursor));
+      w.Key("yaw_radians"); w.Double(p.yaw);
+      w.Key("samples"); w.Uint(unsigned(p.motion.centres.size()));
+      w.Key("centre"); w.StartArray(); for (float c : p.c) w.Double(c); w.EndArray();
+      w.EndObject();
+    }
+    w.EndArray();
     w.Key("load_ms"); w.Double(loadMs);
     w.Key("last_switch_ms"); w.Double(lastSwitchMs);
     w.Key("switching"); w.Bool(switching);

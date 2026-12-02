@@ -1092,6 +1092,16 @@ int main(int argc, char **argv) {
                     st.look.aerial_scale = 0.f; st.look.fog_density = 0.f; st.look.ambient_occlusion = 0.f;
                     st.look.turbidity = std::min(st.look.turbidity, 1.0f);   // clear-day Mie: the styles' street haze hides a region from the air
                   }
+                  if (reality.weather == "rain") {
+                    st.look.fog_density = .007f;
+                    st.look.fog_max = .68f;
+                    st.look.turbidity = 2.1f;
+                    st.key_intensity *= .42f;
+                  } else if (reality.weather == "dusk") {
+                    st.sun_elevation_deg = 2.5;
+                    st.sun_azimuth_deg = 265.0;
+                    st.look.exposure_ev -= .2f;
+                  }
                   need(renderer.set_presentation(st.look), renderer.error());
                   float travel[3];
                   living::sun_vector(st.sun_elevation_deg, st.sun_azimuth_deg, travel);
@@ -1104,6 +1114,52 @@ int main(int argc, char **argv) {
                   renderer.set_local_light_scale(night);
                   renderer.set_emissive_scale(night);
                   applyBase();
+                  if (reality.wetness > 0.f) {
+                    std::vector<float> water;
+                    std::vector<uint32_t> waterIndices;
+                    for (const auto &surface : *contexts.surfaces()) {
+                      const auto &mesh = surface.mesh;
+                      if (mesh.material_name.find("road") == std::string::npos &&
+                          mesh.material_name.find("paving") == std::string::npos &&
+                          mesh.material_name.find("asphalt") == std::string::npos) continue;
+                      auto colour = mesh.colour;
+                      for (float &component : colour) component *= 1.f - .4f * reality.wetness;
+                      if (renderer.set_material(surface.id, colour.data(), .24f, mesh.metallic))
+                        ++reality.wetSurfaces;
+                      // Illustrative shallow water contained inside actual ground triangles.
+                      // This is a surface material preview, independent of the DEM runoff analysis.
+                      for (size_t i = 0; i + 2 < mesh.indices.size() && reality.waterPatches < 96; i += 3) {
+                        const float *a = mesh.positions.data() + 3 * size_t(mesh.indices[i]);
+                        const float *b = mesh.positions.data() + 3 * size_t(mesh.indices[i + 1]);
+                        const float *c = mesh.positions.data() + 3 * size_t(mesh.indices[i + 2]);
+                        const float x = (a[0] + b[0] + c[0]) / 3.f, z = (a[2] + b[2] + c[2]) / 3.f;
+                        if (std::hypot(x - reality.startEye[0], z - reality.startEye[2]) > 55.0 ||
+                            std::abs(a[1] - b[1]) + std::abs(a[1] - c[1]) > .04f) continue;
+                        const float area2 = std::abs((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]));
+                        const float longest = std::max({std::hypot(b[0]-a[0],b[2]-a[2]),
+                            std::hypot(c[0]-b[0],c[2]-b[2]), std::hypot(a[0]-c[0],a[2]-c[2])});
+                        if (longest < .1f) continue;
+                        const float radius = std::min(.85f, area2 / (4.f * longest));
+                        if (radius < .17f) continue;
+                        const float y = std::max({a[1], b[1], c[1]}) + .009f;
+                        const uint32_t index = uint32_t(water.size() / 3);
+                        water.insert(water.end(), {x, y, z});
+                        constexpr uint32_t sides = 9;
+                        for (uint32_t j = 0; j < sides; ++j) {
+                          const float angle = float(2 * M_PI * j / sides);
+                          water.insert(water.end(), {x + std::cos(angle)*radius, y, z + std::sin(angle)*radius*.61f});
+                          waterIndices.insert(waterIndices.end(), {index, index + 1 + (j + 1) % sides, index + 1 + j});
+                        }
+                        ++reality.waterPatches;
+                      }
+                    }
+                    if (!waterIndices.empty()) {
+                      const float poolColour[]{.11f, .165f, .195f};
+                      reality.waterMesh = renderer.add_surface(water.data(), water.size()/3, waterIndices.data(),
+                          waterIndices.size(), poolColour, true, .12f, .32f);
+                      need(!(reality.waterMesh == storm::RenderObjectId{}), "water surface batch");
+                    }
+                  }
                   const bool ok = renderer.set_environment_from_atmosphere();
                   std::cerr << "FINALVERSE spatial render: reality base " << reality.base.context << " (" << contexts.surfaces()->size() << " surfaces, " << reality.baseSuppressed << " hidden under captures), atmosphere "
                             << (ok ? "ready" : renderer.error()) << "\n";
@@ -1636,6 +1692,10 @@ int main(int argc, char **argv) {
         const double vel[3] = {(shownEye[0] - lastEye[0]) / std::max(dt, 1e-3), (shownEye[1] - lastEye[1]) / std::max(dt, 1e-3), (shownEye[2] - lastEye[2]) / std::max(dt, 1e-3)};
         lastEye = shownEye;
         const bool fading = reality.update(renderer, dt, active.realityFadeMs / 1000.0, active.reduced_motion, shownEye.data(), vel);
+        const bool streetWeather = !planet || (planetContentShown && shownEye[1] < 90.0);
+        if (!(reality.waterMesh == storm::RenderObjectId{})) renderer.set_visible(reality.waterMesh, streetWeather);
+        reality.update_weather(renderer, dt, streetWeather,
+                               active.reduced_motion, shownEye.data());
         if (planet && !planetContentShown) {
           // Ω-XXVII: above the district every anchor-frame mesh (procedural fallbacks, proxies) is hidden too — a
           // courtyard fallback box drawn over the planet read as a pale square from kilometres up
