@@ -2613,14 +2613,19 @@ struct Engine
             if (auto* field = d.if_contains("scalar_field"); field && field->is_object())
             {
                 const auto& f = field->as_object();
-                if (str(f, "quantity") == "temperature" && str(f, "unit") == "K" &&
+                const std::string quantity = str(f, "quantity");
+                const std::string unit = str(f, "unit");
+                const bool supported = (quantity == "temperature" && unit == "K") ||
+                                       (quantity == "stress" && unit == "MPa") ||
+                                       (quantity == "displacement" && unit == "mm");
+                if (supported &&
                     f.if_contains("min") && f.at("min").is_number() && f.if_contains("max") && f.at("max").is_number())
                 {
                     const double lo = num(f.at("min")), hi = num(f.at("max"));
                     if (std::isfinite(lo) && std::isfinite(hi) && hi >= lo)
                     {
                         std::ostringstream os;
-                        os << std::fixed << std::setprecision(2) << lo << " K  →  " << hi << " K";
+                        os << std::fixed << std::setprecision(2) << lo << " " << unit << "  →  " << hi << " " << unit;
                         r.fieldLegend = os.str();
                     }
                 }
