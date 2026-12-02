@@ -313,6 +313,7 @@ std::string L(const std::string& key)
         { "mode.procedural", { "Editable generated geometry", "可编辑的生成几何" } },
         { "mode.engineering", { "Measured samples and validated proxies", "测量样本与已验证代理" } },
         { "mode.evidence", { "Sources, capture coverage and uncertainty", "数据来源、采集覆盖与不确定性" } },
+        { "analysis.field", { "SIMULATED FIELD", "模拟场" } },
         { "reality.title", { "PHOTOGRAPHIC REALITY", "实景重建" } },
         { "earth.title", { "LIVING EARTH", "实景地球" } },
         { "earth.above", { "above ground", "离地" } },
@@ -431,6 +432,7 @@ struct Model
     struct Reality
     {
         bool active = false;
+        std::string fieldLegend;
         std::string scene, title, mode = "auto", frame, units, registration, chips, note;
         std::vector<std::string> modes{ "auto", "photographic", "procedural", "engineering", "evidence" };
         double eye[3]{}, yaw = 0, pitch = 0, fov = 60;
@@ -2608,6 +2610,21 @@ struct Engine
             r.chips = L("captured") + (lic.empty() ? "" : "  ·  " + lic) + "  ·  " +
                       (r.registration == "registered" ? L("registered") : r.registration == "approximately-registered" ? L("approx") : L("unregistered")) +
                       (photos.empty() ? "" : "  ·  " + photos);
+            if (auto* field = d.if_contains("scalar_field"); field && field->is_object())
+            {
+                const auto& f = field->as_object();
+                if (str(f, "quantity") == "temperature" && str(f, "unit") == "K" &&
+                    f.if_contains("min") && f.at("min").is_number() && f.if_contains("max") && f.at("max").is_number())
+                {
+                    const double lo = num(f.at("min")), hi = num(f.at("max"));
+                    if (std::isfinite(lo) && std::isfinite(hi) && hi >= lo)
+                    {
+                        std::ostringstream os;
+                        os << std::fixed << std::setprecision(2) << lo << " K  →  " << hi << " K";
+                        r.fieldLegend = os.str();
+                    }
+                }
+            }
             // never start inside a collision proxy: search rings around the start for a free spot
             if (realityBlocked(r.eye[0], r.eye[1], r.eye[2]))
                 for (int ring = 1; ring <= 40; ++ring)
@@ -3595,7 +3612,7 @@ void LLFloaterFinalverseShell::draw()
         }
         // Ω-XXII progressive disclosure: revision counters and editions are for Analyze/Develop
         std::string detail = m->mode == Mode::Explore ? (v->liveConfigured ? std::string("living world") : std::string()) : v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
-        if (!v->spatialUp && m->mode == Mode::Explore) detail = !v->spatialConfigured ? (v->reality.active ? "captured scene · no service configured" : "no service configured") : "retrying every 2 s";
+        if (!v->spatialUp && m->mode == Mode::Explore) detail = !v->spatialConfigured ? (v->reality.active ? "local scene · no service configured" : "no service configured") : "retrying every 2 s";
         if (m->mode == Mode::Develop && v->spatialUp) detail += " · ed " + std::to_string(v->edition);
         const S32 pw = width(label, 0, true) + width(detail, 0) + 54, px = W - 20 - pw;
         // Ω-XXII quality profile pill: visible, controllable, and honest about what the renderer applied
@@ -4170,7 +4187,7 @@ void LLFloaterFinalverseShell::draw()
         // Ω-XXVII connectivity truth (what is configured, what answers, what the world on screen is)
         kv(x1, y1, "connection", v->spatialUp ? "live service" : !v->spatialConfigured ? "none configured (intentional offline)" : "configured, not answering · " + fmt(v->spatialDownForS, 0) + " s",
            v->spatialUp ? T.live : !v->spatialConfigured ? T.ink2 : T.warn);
-        kv(x1, y1, "world on screen", v->localDraft ? "local draft" : v->reality.active ? "cached captured scene" : v->spatialUp ? "published catalog" : "native / cached");
+        kv(x1, y1, "world on screen", v->localDraft ? "local draft" : v->reality.active ? "cached local scene" : v->spatialUp ? "published catalog" : "native / cached");
         kv(x1, y1, "reconnects", std::to_string(v->spatialReconnects));
         kv(x1, y1, "server", v->server);
         kv(x1, y1, "catalog edition", std::to_string(v->edition));
@@ -4616,6 +4633,12 @@ void LLFloaterFinalverseShell::draw()
         {
             std::string head = L("reality.title"), title = R.title, chips = R.chips;
             LLColor4 headCol = T.authentic;
+            if (!R.fieldLegend.empty())
+            {
+                head = L("analysis.field");
+                headCol = T.derived;
+                chips = R.fieldLegend;
+            }
             if (earthView)
             {
                 auto km = [](double m) { std::ostringstream o; o.setf(std::ios::fixed); if (m >= 10000) { o.precision(0); o << m / 1000 << " km"; } else if (m >= 1000) { o.precision(1); o << m / 1000 << " km"; } else { o.precision(0); o << m << " m"; } return o.str(); };
@@ -4631,6 +4654,16 @@ void LLFloaterFinalverseShell::draw()
             text(head, l + 30, t - 23, headCol, 0, true);
             text(title, l + 16, t - 47, T.ink, 1, true);
             text(chips, l + 16, t - 67, T.ink3, 0);
+            if (!R.fieldLegend.empty() && !earthView)
+            {
+                for (int i = 0; i < 64; ++i)
+                {
+                    float u = i / 63.f;
+                    gl_rect_2d(l + 16 + i * (w - 32) / 64, t - 72,
+                               l + 16 + (i + 1) * (w - 32) / 64, t - 76,
+                               LLColor4(u, .18f + .45f * (1.f - std::abs(2.f * u - 1.f)), 1.f - u, 1.f));
+                }
+            }
         }
         // Ω-XXVII scale ladder (right edge): the journey's semantic stops; click to fly there
         if (R.planet)
@@ -4671,7 +4704,7 @@ void LLFloaterFinalverseShell::draw()
                 m->hit(LLRect(l, y0, r, y1), [eng, mode = std::string(modes[i])] { eng->post([eng, mode] { eng->realityMode(mode); }); }, id);
             }
             std::string cap = L("mode." + R.mode);
-            if (R.mode == "photographic" || R.mode == "auto") cap += "  ·  " + L("notrelit");
+            if (R.fieldLegend.empty() && (R.mode == "photographic" || R.mode == "auto")) cap += "  ·  " + L("notrelit");
             text(cap, W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
         }
         // walking hint
