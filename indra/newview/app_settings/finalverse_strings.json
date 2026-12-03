@@ -80,7 +80,11 @@
     "quality.applying": "applying",
     "shortcuts": "shortcuts",
     "show.source": "Show source",
-    "refine.blender": "Refine with Blender"
+    "refine.blender": "Refine with Blender",
+    "scene.simulated": "SIMULATED REFERENCE",
+    "scene.substitute": "SUBSTITUTE CAPTURE · NOT LOCAL EVIDENCE",
+    "scene.mapped": "MAPPED FOOTPRINTS · ILLUSTRATIVE SURFACES",
+    "scene.unverified": "EVIDENCE UNVERIFIED"
   },
   "zh-Hans": {
     "auto": "自动",
@@ -162,6 +166,10 @@
     "quality.applying": "应用中",
     "shortcuts": "快捷键",
     "show.source": "查看来源",
-    "refine.blender": "使用 Blender 优化"
+    "refine.blender": "使用 Blender 优化",
+    "scene.simulated": "模拟参考",
+    "scene.substitute": "替代采集 · 非本地证据",
+    "scene.mapped": "地图轮廓 · 示意表面",
+    "scene.unverified": "证据未验证"
   }
 }

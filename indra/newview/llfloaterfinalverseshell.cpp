@@ -22,6 +22,7 @@
 #include "llfocusmgr.h"
 #include "lldir.h"
 #include "llfinalverseshelllayout.h"
+#include "llfinalverserealityclassification.h"
 #include "llfontgl.h"
 #include "llimage.h"
 #include "llimagejpeg.h"
@@ -409,6 +410,7 @@ struct Model
     {
         bool active = false;
         std::string fieldLegend;
+        finalverse::reality::Classification classification;
         std::string scene, title, mode = "auto", frame, units, registration, chips, note;
         std::vector<std::string> modes{ "auto", "photographic", "procedural", "engineering", "evidence" };
         double eye[3]{}, yaw = 0, pitch = 0, fov = 60;
@@ -2533,7 +2535,7 @@ struct Engine
     void goReality(const std::string& path)
     {
         const std::string scene = path.empty() || path == "default" ? realityDefault : path;
-        if (scene.empty()) { toast("No captured scene configured (FINALVERSE_REALITY_SCENE)"); return; }
+        if (scene.empty()) { toast("No reality scene configured (FINALVERSE_REALITY_SCENE)"); return; }
         try
         {
             auto d = bj::parse(readSmall(scene, 4u << 20)).as_object();
@@ -2542,12 +2544,18 @@ struct Engine
             r = Model::Reality{};
             r.active = true;
             r.scene = fs::absolute(scene).string();
-            r.title = str(d, "title", "Captured scene");
+            r.title = str(d, "title", "Reality scene");
             if (auto* f = d.if_contains("frame"); f && f->is_object())
             {
                 r.frame = str(f->as_object(), "id");
                 r.units = str(f->as_object(), "units");
                 r.registration = str(f->as_object(), "registration", "unregistered");
+                const auto registrationClusters = finalverse::shell::textClusters(r.registration);
+                if (registrationClusters.size() > 160) {
+                    r.registration.clear();
+                    for (size_t i = 0; i < 160; ++i) r.registration += registrationClusters[i];
+                    r.registration += "…";
+                }
             }
             r.note = str(d, "note");
             if (auto* pl = d.if_contains("planet"); pl && pl->is_object())
@@ -2578,13 +2586,26 @@ struct Engine
                     b.label = str(o, "label");
                     realityBoxes.push_back(b);
                 }
-            // chips: captured / licence / registration / photos
+            // Classification follows declared evidence, never the representation format alone.
             std::string lic, photos;
+            std::vector<std::pair<std::string, std::string>> declaredRepresentations;
             if (auto* reps = d.if_contains("representations"); reps && reps->is_array())
                 for (auto& v : reps->as_array())
-                    if (str(v.as_object(), "type") == "gaussian-splat") { lic = str(v.as_object(), "licence"); photos = str(v.as_object(), "photos"); break; }
-            r.chips = L("captured") + (lic.empty() ? "" : "  ·  " + lic) + "  ·  " +
-                      (r.registration == "registered" ? L("registered") : r.registration == "approximately-registered" ? L("approx") : L("unregistered")) +
+                {
+                    if (!v.is_object()) continue;
+                    const auto& rep = v.as_object();
+                    declaredRepresentations.emplace_back(str(rep, "type"), str(rep, "reality"));
+                    if (lic.empty() && str(rep, "type") == "gaussian-splat") { lic = str(rep, "licence"); photos = str(rep, "photos"); }
+                }
+            const auto* fieldMetadata = d.if_contains("scalar_field");
+            const auto* geographicEvidence = d.if_contains("geographic_evidence");
+            const auto* mappedBase = d.if_contains("base");
+            r.classification = finalverse::reality::classify(fieldMetadata && fieldMetadata->is_object(),
+                geographicEvidence && geographicEvidence->is_object() && mappedBase && mappedBase->is_object(), declaredRepresentations);
+            const std::string registrationLabel = r.registration == "registered" ? L("registered") :
+                r.registration == "approximately-registered" ? L("approx") :
+                r.registration.empty() || r.registration == "unregistered" ? L("unregistered") : r.registration;
+            r.chips = L(r.classification.labelKey()) + (lic.empty() ? "" : "  ·  " + lic) + "  ·  " + registrationLabel +
                       (photos.empty() ? "" : "  ·  " + photos);
             if (auto* field = d.if_contains("scalar_field"); field && field->is_object())
             {
@@ -4682,9 +4703,9 @@ void LLFloaterFinalverseShell::draw()
         const bool earthView = R.planet && !R.contentShown;   // Ω-XXVII: above the district, the planet is the representation
         // scene card (top-left, under the wordmark)
         {
-            std::string head = R.planet ? L("earth.title") : L("reality.title"), title = R.title, chips = R.chips;
-            LLColor4 headCol = T.authentic;
-            if (R.planet) chips = R.frame;
+            std::string head = R.planet ? L("earth.title") : R.classification.captured && !R.classification.simulated ? L("reality.title") : L(R.classification.labelKey()), title = R.title, chips = R.chips;
+            LLColor4 headCol = R.classification.substitute ? T.warn : R.classification.simulated || R.classification.mapped ? T.derived :
+                R.classification.captured ? T.authentic : T.ink3;
             if (!R.fieldLegend.empty())
             {
                 head = L("analysis.field");
@@ -4760,8 +4781,10 @@ void LLFloaterFinalverseShell::draw()
                 text(clip(L(modes[i]), segW - 36, 0, sel), l + 30, (y0 + y1) / 2 - 5, sel ? T.ink : T.ink2, 0, sel);
                 m->hit(LLRect(l, y0, r, y1), [eng, mode = std::string(modes[i])] { eng->post([eng, mode] { eng->realityMode(mode); }); }, id);
             }
-            std::string cap = !R.fieldLegend.empty() && (R.mode == "engineering" || R.mode == "auto") ? L("mode.simulated") : L("mode." + R.mode);
-            if (R.fieldLegend.empty() && (R.mode == "photographic" || R.mode == "auto")) cap += "  ·  " + L("notrelit");
+            std::string cap = R.classification.simulated && (R.mode == "engineering" || R.mode == "auto") ? L("mode.simulated") :
+                R.classification.mapped && R.mode == "auto" ? L("scene.mapped") : L("mode." + R.mode);
+            if (R.classification.captured && !R.classification.simulated && (R.mode == "photographic" || R.mode == "auto"))
+                cap += "  ·  " + L(R.classification.substitute ? "scene.substitute" : "notrelit");
             text(clip(cap, W - 48, 0), W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
         }
         // walking hint

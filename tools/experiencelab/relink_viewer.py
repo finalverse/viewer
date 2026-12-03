@@ -58,6 +58,7 @@ def main():
         'executable_sha256': digest(app / 'Contents/MacOS/Finalverse Preview'),
         'shell_sha256': digest(source / 'indra/newview/llfloaterfinalverseshell.cpp'),
         'layout_sha256': digest(source / 'indra/newview/llfinalverseshelllayout.h'),
+        'classification_sha256': digest(source / 'indra/newview/llfinalverserealityclassification.h'),
         'strings_sha256': digest(strings),
         'commands': commands,
         'limitation': 'Reuses existing objects and dependency dylibs; not a clean build or signed release.',

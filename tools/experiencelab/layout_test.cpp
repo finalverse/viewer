@@ -1,10 +1,19 @@
 // Exercise the same measured layout and text flow used by the native Viewer.
 #include "llfinalverseshelllayout.h"
+#include "llfinalverserealityclassification.h"
 #include <cassert>
 #include <iostream>
 using namespace finalverse::shell;
 int main()
 {
+    using finalverse::reality::classify;
+    assert(std::string(classify(false, true, {}).labelKey()) == "scene.mapped");
+    assert(std::string(classify(false, false, {{"gaussian-splat", ""}}).labelKey()) == "scene.unverified");
+    assert(std::string(classify(false, false, {{"gaussian-splat", "captured"}}).labelKey()) == "captured");
+    assert(std::string(classify(false, true, {{"gaussian-splat", "captured (SUBSTITUTE, not Beijing)"}}).labelKey()) == "scene.substitute");
+    assert(std::string(classify(false, false, {{"procedural-mesh", "simulated"}}).labelKey()) == "scene.simulated");
+    assert(std::string(classify(true, false, {{"gaussian-splat", "captured"}}).labelKey()) == "scene.simulated");
+    assert(std::string(classify(false, false, {{"procedural-mesh", "generated"}}).labelKey()) == "scene.unverified");
     auto mono = [](const std::string& s) { return int(textClusters(s).size() * 8); };
     for (const auto& text : {std::string("A verylongunbrokenidentifierwithnumbers1234567890 and several words."),
                             std::string("南锣鼓巷热分析：温度401.40 K，热流密度15902.7 W/m²。"),
