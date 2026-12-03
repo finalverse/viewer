@@ -419,6 +419,7 @@ struct Model
         bool active = false;
         std::string fieldLegend;
         finalverse::reality::Classification classification;
+        std::map<std::string, std::string> representationEntities;
         std::string scene, title, mode = "auto", frame, units, registration, chips, note;
         std::vector<std::string> modes{ "auto", "photographic", "procedural", "engineering", "evidence" };
         double eye[3]{}, yaw = 0, pitch = 0, fov = 60;
@@ -2635,11 +2636,13 @@ struct Engine
             // Classification follows declared evidence, never the representation format alone.
             std::string lic, photos;
             std::vector<std::pair<std::string, std::string>> declaredRepresentations;
+            r.representationEntities.clear();
             if (auto* reps = d.if_contains("representations"); reps && reps->is_array())
                 for (auto& v : reps->as_array())
                 {
                     if (!v.is_object()) continue;
                     const auto& rep = v.as_object();
+                    if (!str(rep, "entity").empty()) r.representationEntities[str(rep, "id")] = str(rep, "entity");
                     declaredRepresentations.emplace_back(str(rep, "type"), str(rep, "reality"));
                     if (lic.empty() && str(rep, "type") == "gaussian-splat") { lic = str(rep, "licence"); photos = str(rep, "photos"); }
                 }
@@ -2959,6 +2962,8 @@ struct Engine
                             for (auto& v : reps->as_array())
                             {
                                 auto& o = v.as_object();
+                                const auto owner = r.representationEntities.find(str(o, "id"));
+                                if (owner != r.representationEntities.end() && owner->second != pk.entity) continue;
                                 if (str(o, "type") == "gaussian-splat" && pk.rows.size() < 9)
                                 {
                                     pk.rows.push_back({ L("source"), str(o, "source") });
@@ -4914,7 +4919,7 @@ void LLFloaterFinalverseShell::draw()
                 m->hit(LLRect(l, y0, r, y1), [eng, mode = std::string(modes[i])] { eng->post([eng, mode] { eng->realityMode(mode); }); }, id);
             }
             std::string cap = R.classification.simulated && (R.mode == "engineering" || R.mode == "auto") ? L("mode.simulated") :
-                R.classification.mapped && R.mode == "auto" ? L("scene.mapped") : L("mode." + R.mode);
+                R.classification.mapped && (R.mode == "auto" || R.mode == "engineering") ? L("scene.mapped") : L("mode." + R.mode);
             if (R.classification.captured && !R.classification.simulated && (R.mode == "photographic" || R.mode == "auto"))
                 cap += "  ·  " + L(R.classification.substitute ? "scene.substitute" : "notrelit");
             text(clip(cap, W - 48, 0), W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
@@ -4925,13 +4930,13 @@ void LLFloaterFinalverseShell::draw()
             text(R.walkNote, W / 2, 106, R.walkNote == L("blocked") ? T.warn : T.ink3, 0, false, LLFontGL::HCENTER);
         }
         // inspector (right): what the user clicked, where it came from, how much to trust it
-        if (R.pick.valid)
+        if (R.pick.valid && !readingAnalysis && !earthView)
         {
             const auto& P = R.pick;
             const S32 cw = 380, cx = W - 20 - cw, cy = H - 92, rows = (S32)P.rows.size(), reps = (S32)P.reps.size();
             const S32 chh = 92 + rows * 21 + (reps ? 30 + reps * 19 : 0) + 16;
             panel(cx, cy, cx + cw, cy - chh, 14.f, true);
-            text(L("inspector"), cx + 16, cy - 24, P.entity.empty() ? T.ink3 : T.authentic, 0, true);
+            text(L(P.cls == "mapped-building-preview" ? "building.result" : "inspector"), cx + 16, cy - 24, P.entity.empty() ? T.ink3 : T.authentic, 0, true);
             text(clip(P.label, cw - 32, 1, true), cx + 16, cy - 48, T.ink, 1, true);
             if (!P.cls.empty()) text(clip(P.cls, cw - 32, 0), cx + 16, cy - 68, T.ink3, 0);
             S32 y = cy - 94;
