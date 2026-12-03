@@ -1,0 +1,5 @@
+Breakfast Room cover, rendered locally using Storm on Apple M1 Metal.
+Adapted from Breakfast Room by Wig42, CC BY 3.0, with archive conversion and corrections by Morgan McGuire.
+https://casual-effects.com/g3d/data10/research/model/breakfast_room/info.js
+https://creativecommons.org/licenses/by/3.0/
+Modifications include metric conversion, material translation, scene lighting and a new camera.

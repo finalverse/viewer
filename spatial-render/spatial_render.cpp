@@ -905,40 +905,82 @@ int main(int argc, char **argv) {
     std::string probeKey, probeState = "none";
     // Ω-XXV Cycles-baked irradiance volume: header JSON (digest-pinned) + float32 data (digest-pinned)
     std::string volumeKey, volumeState = "none";
-    auto loadVolume = [&](const Control &c) {
-      const std::string key = c.photo.volume_path + "|" + c.photo.volume_sha + "|" + std::to_string(c.photo.volume_scale) + "|" + std::to_string(c.sunElevation);
+    auto loadVolume = [&](const Control &c, const living::RealityBase *pack = nullptr, float ambientKey = 1.f) {
+      const std::string digest = pack ? pack->lightingDigest : c.photo.volume_sha;
+      const fs::path header = pack ? fs::path(pack->cas) / digest : fs::path(c.photo.volume_path);
+      const float power = pack ? 1.f : float(c.photo.volume_scale);
+      const auto key = header.string() + "|" + digest + "|" + (pack ? pack->definition : "") + "|" +
+          std::to_string(power) + "|" + std::to_string(c.sunElevation) + "|" + std::to_string(c.sunAzimuth);
       if (key == volumeKey) return;
       volumeKey = key;
-      if (!c.photo.on || c.photo.volume_path.empty()) {
+      if (digest.empty() || (!pack && !c.photo.on)) {
         if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
         volumeState = "none";
         return;
       }
       try {
-        const auto raw = read(c.photo.volume_path, 1u << 20);
-        living::require(sha(raw) == c.photo.volume_sha, "lighting volume digest");
+        const auto raw = read(header, 1u << 20);
+        need(sha(raw) == digest, "lighting volume digest");
         auto d = living::parse(raw);
-        living::require(living::text(d["schema"]) == "finalverse.reality.lighting-volume/1", "lighting volume schema");
-        const auto &g = d["grid"];
+        auto field = [](const auto &object, const char *key) -> const rapidjson::Value & {
+          need(object.IsObject() && object.HasMember(key), std::string("lighting volume field ") + key);
+          return object[key];
+        };
+        need(living::text(field(d, "schema")) == "finalverse.reality.lighting-volume/1", "lighting volume schema");
+        if (pack) need(living::text(field(d, "definition_sha256")) == pack->definition, "stale lighting geometry");
+        const auto &g = field(d, "grid");
+        const auto &dims = field(g, "dims"), &origin = field(g, "corner_render"), &step = field(g, "cell");
+        for (auto v : {&dims, &origin, &step}) need(v->IsArray() && v->Size() == 3, "lighting volume grid");
         float corner[3], cell[3];
-        for (int k = 0; k < 3; k++) { corner[k] = float(g["corner_render"][k].GetDouble()); cell[k] = float(g["cell"][k].GetDouble()); }
-        const uint32_t nx = g["dims"][0].GetUint(), ny = g["dims"][1].GetUint(), nz = g["dims"][2].GetUint();
-        living::require(nx <= 512 && ny <= 64 && nz <= 512, "lighting volume dims");
-        const auto &env = d["environment"]["sun"];
-        const double tol = d["validity"]["sun_tolerance_deg"].GetDouble();
-        living::require(std::abs(env["elevation_deg"].GetDouble() - c.sunElevation) <= tol && std::abs(std::remainder(env["azimuth_deg"].GetDouble() - c.sunAzimuth, 360.0)) <= tol,
-                        "stale lighting volume: sun moved");
-        const std::string dpath = living::text(d["data"]["path"], 1024), dsha = living::text(d["data"]["sha256"]);
-        living::require(fs::path(dpath).is_absolute(), "absolute volume data path");
+        for (unsigned k = 0; k < 3; ++k) {
+          need(dims[k].IsUint(), "lighting volume integer dims");
+          corner[k] = float(living::number(origin[k], -1e8, 1e8));
+          cell[k] = float(living::number(step[k], 1e-9, 1e8));
+        }
+        const uint32_t nx = dims[0].GetUint(), ny = dims[1].GetUint(), nz = dims[2].GetUint();
+        need(nx >= 2 && nx <= 512 && ny >= 3 && ny <= 64 && nz >= 2 && nz <= 512, "lighting volume dims");
         const size_t n = size_t(nx) * ny * nz * 18;
-        const auto bytes = read(dpath, n * 4 + 16);
-        living::require(sha(bytes) == dsha && bytes.size() == n * 4, "volume data digest/size");
+        if (pack) need(n <= (16u << 20) / sizeof(float), "pack lighting volume exceeds 16 MiB");
+        const auto &env = field(field(d, "environment"), "sun");
+        const double tol = living::number(field(field(d, "validity"), "sun_tolerance_deg"), 0, 180);
+        const double el = living::number(field(env, "elevation_deg"), -90, 90);
+        const double az = living::number(field(env, "azimuth_deg"), -360, 360);
+        need(std::abs(el - c.sunElevation) <= tol && std::abs(std::remainder(az - c.sunAzimuth, 360.0)) <= tol,
+             "stale lighting volume: sun moved");
+        const auto &record = field(d, "data");
+        const auto dataSha = living::text(field(record, "sha256"));
+        need(living::hex(dataSha, 64), "invalid lighting volume data digest");
+        const fs::path path = pack ? fs::path(pack->cas) / dataSha : fs::path(living::text(field(record, "path"), 1024));
+        need(path.is_absolute(), "absolute volume data path");
+        const auto bytes = read(path, n * sizeof(float));
+        need(bytes.size() == n * sizeof(float) && sha(bytes) == dataSha, "volume data digest/size");
         std::vector<float> data(n);
         std::memcpy(data.data(), bytes.data(), n * 4);
-        if (!renderer.set_irradiance_volume(corner, cell, nx, ny, nz, data.data(), float(c.photo.volume_scale))) throw std::runtime_error(renderer.error());
+        if (!renderer.set_irradiance_volume(corner, cell, nx, ny, nz, data.data(), power)) throw std::runtime_error(renderer.error());
         volumeState = "active (" + std::to_string(nx) + "x" + std::to_string(ny) + "x" + std::to_string(nz) + " ambient cubes)";
+        if (pack && d.HasMember("reflection")) {
+          const auto &probe = d["reflection"];
+          need(living::text(field(probe, "format")) == "cube-rgb32f-le-ggx/1", "reflection probe format");
+          const auto &sizeField = field(probe, "size");
+          need(sizeField.IsUint(), "reflection probe face size");
+          const auto size = sizeField.GetUint();
+          need(size >= 2 && size <= 128 && !(size & (size - 1)), "reflection probe dimensions");
+          size_t count = 0;
+          for (auto side = size; side; side >>= 1) count += 18u * side * side;
+          const auto probeSha = living::text(field(probe, "sha256"));
+          need(living::hex(probeSha, 64), "reflection probe digest");
+          const auto rawProbe = read(fs::path(pack->cas) / probeSha, count * sizeof(float));
+          need(rawProbe.size() == count * sizeof(float) && sha(rawProbe) == probeSha, "reflection probe data digest/size");
+          std::vector<float> radiance(count);
+          std::memcpy(radiance.data(), rawProbe.data(), rawProbe.size());
+          need(renderer.set_reflection_probe(size, radiance.data(), count), renderer.error());
+          volumeState += " + local reflections";
+        }
       } catch (const std::exception &e) {
-        if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
+        if (renderer.irradiance_volume_active()) {
+          renderer.clear_irradiance_volume();
+          if (pack) renderer.apply_atmospheric_lighting(ambientKey);
+        }
         volumeState = std::string("refused: ") + e.what();
         refusals++;
         lastError = volumeState;
@@ -1062,6 +1104,10 @@ int main(int argc, char **argv) {
                 flight = Flight{};
                 geographicCamera = false;
                 requestedWorldline = c.worldlineRevision;
+                volumeKey.clear();
+                if (renderer.irradiance_volume_active()) renderer.clear_irradiance_volume();
+                const float zeroOffset[3]{};
+                renderer.set_irradiance_volume_offset(zeroOffset);
                 reality.mode = c.realityMode;
                 reality.load(renderer, c.realityScene, c.worldlineRevision, ++realityGeneration);
                 planetContentShown = true;
@@ -1139,6 +1185,7 @@ int main(int argc, char **argv) {
                   const double centre[3] = {0, -6371000.0, 0};
                   renderer.set_planet_frame(centre, 6371.0, .001);
                   renderer.apply_atmospheric_lighting(st.key_intensity);
+
                   const float night = float(std::clamp((4.0 - st.sun_elevation_deg) / 8.0, 0.0, 1.0));
                   renderer.set_physical_light_falloff(false);
                   renderer.set_local_light_scale(night);
@@ -1191,9 +1238,16 @@ int main(int argc, char **argv) {
                     }
                   }
                   const bool ok = renderer.set_environment_from_atmosphere();
+                  if (!reality.base.lightingDigest.empty() && reality.weather != "rain" && reality.weather != "dusk") {
+                    Control lighting;
+                    lighting.sunElevation = st.sun_elevation_deg;
+                    lighting.sunAzimuth = st.sun_azimuth_deg;
+                    loadVolume(lighting, &reality.base, st.key_intensity);
+                    reality.base.lightingStatus = volumeState;
+                  }
                   std::cerr << "FINALVERSE spatial render: reality base " << reality.base.context << " (" << contexts.surfaces()->size() << " surfaces, " << reality.baseSuppressed << " hidden under captures), atmosphere "
                             << (ok ? "ready" : renderer.error()) << "\n";
-                  environmentFor = "atmosphere";
+                  environmentFor = renderer.environment() == storm::Renderer::Environment::LocalProbe ? "local probe" : "atmosphere";
                   lookFor.clear();
                   realityActive = true;
                 } else if (planet) {

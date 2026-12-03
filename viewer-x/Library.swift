@@ -55,7 +55,21 @@ final class Library: ObservableObject {
         } catch { message=error.localizedDescription }
     }
     var geographic: Bool { recipe["planet"] != nil }
+    private var viewpoints: [(title: String, pose: Object)] {
+        guard !geographic, let records = recipe["viewpoints"] as? [Object],
+              (1...8).contains(records.count) else { return [] }
+        return records.compactMap { record in
+            guard let title = record["title"] as? String, (1...40).contains(title.count),
+                  let eye = record["eye"] as? [Double], eye.count == 3,
+                  eye.allSatisfy({ $0.isFinite && abs($0) <= 1e7 }),
+                  let yaw = record["yaw"] as? Double, (-100...100).contains(yaw),
+                  let pitch = record["pitch"] as? Double, (-1.55...1.55).contains(pitch),
+                  let fov = record["fov_deg"] as? Double, (15...120).contains(fov) else { return nil }
+            return (title, ["eye": eye, "yaw": yaw, "pitch": pitch, "fov_deg": fov])
+        }
+    }
     var stops: [String] {
+        if !viewpoints.isEmpty { return viewpoints.map { $0.title } }
         if geographic { return ["Orbit","Region","District","Street","Building"] }
         if active?.id == "engineering" {return ["Capture","Reference","Deviation"]}
         if active?.id == "interior" {return ["Interior","Survey"]}
@@ -100,7 +114,9 @@ final class Library: ObservableObject {
         task.arguments=[c.media,out.path,"2000000","hidden"]
         var env=ProcessInfo.processInfo.environment
         env["FINALVERSE_STORM_SIZE"]="1280x720"; env["FINALVERSE_STORM_QUALITY"]="high"
-        if geographic { env["FINALVERSE_STORM_SHADOWS"]="1" }
+        if geographic || (recipe["base"] as? Object)?["lighting_volume_sha256"] != nil {
+            env["FINALVERSE_STORM_SHADOWS"]="1"
+        }
         task.environment=env
         let log=folder.appendingPathComponent("renderer.log")
         FileManager.default.createFile(atPath:log.path,contents:nil)
@@ -149,7 +165,8 @@ final class Library: ObservableObject {
             } else if index==4,let proxies=recipe["proxies"] as? [Object],let center=proxies.first?["centre"] as? [Double] {
                 p["eye"]=[center[0],center[1]+8,center[2]+20];p["yaw"]=0.0;p["pitch"] = -0.34
             }
-        } else if active?.id=="engineering" {p["mode"]=["auto","procedural","engineering"][index]}
+        } else if viewpoints.indices.contains(index) { p = viewpoints[index].pose }
+        else if active?.id=="engineering" {p["mode"]=["auto","procedural","engineering"][index]}
         else if active?.id=="interior" {p["mode"]=index==0 ? "photographic":"engineering"}
         else if index==1 {p["eye"]=[18.0,6.0,48.0];p["yaw"]=0.3;p["pitch"]=0.03}
         p["scene"]=scene.path; pose=p

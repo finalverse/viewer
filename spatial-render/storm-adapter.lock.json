@@ -2,25 +2,25 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "8a33bd00b236cb54a488e4019536e9d0410ee744",
-  "api": "Storm camera-driven remote terrain delivery, bounded residency and immutable representation selection (\u03a9-XXX.1 candidate)",
-  "frozen_source_commit": "144b01ac83e353d26318473b9584cacca5b3e221",
-  "source_status": "Local review candidate; native acceptance blocked; not an accepted release",
+  "api": "SPECTRA pack-local indirect lighting, HDR reflection probes and per-map texture addressing",
+  "frozen_source_commit": "0309168c133975f580293313d13c125bba8bfaae",
+  "source_status": "Local SPECTRA review candidate, measured on Apple M1 Metal",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
-      "sha256": "57e72b1a138144d6e29ef8454c5dcd76717a5097e447199c7ef58f555d2935cc"
+      "sha256": "3f0bf2b42080c76767d3a2933e451797812253b02c12d16a8fb7042d1354f0eb"
     },
     {
       "path": "src/render/renderer.cpp",
-      "sha256": "ff86d922208df35643c79aa9f46cec56f2bba4efb00dd96fbe130771ace49d35"
+      "sha256": "4b48ea2ff6ac41fcde178c2dd33cdf447e50fac094e6514167dad444c21f6910"
     },
     {
       "path": "include/storm/fwd_scene.h",
-      "sha256": "54cc5424d496c960f7c306484a7832b27541cc8d00f51861079821ea921a5255"
+      "sha256": "ec7bf858275df61d67255878f536de158a5620273f16b67f48b43651e222aa70"
     },
     {
       "path": "world-definition/scene.cpp",
-      "sha256": "a7922299f6b3bd1f13c6abaf4db9059fb5df56bdedf121e813e5bf9e9c4c6a68"
+      "sha256": "a73da282b8fa179a18eb75d174c12f92b5e2ed45acba0a412f931781bedec38b"
     },
     {
       "path": "include/storm/scene_context.h",
@@ -28,7 +28,7 @@
     },
     {
       "path": "src/render/scene_context.cpp",
-      "sha256": "f6451d0b76503745d87633307a7c9205bfaa913c2c66a9d119601e0de36151be"
+      "sha256": "981730c69d1d7b2d31eab7ab1203290fe382f4d5ac78911c2aef5f34026e01f1"
     },
     {
       "path": "world-definition/CMakeLists.txt",
@@ -181,6 +181,10 @@
     {
       "path": "tests/planet/test_remote_delivery.py",
       "sha256": "81bd139d97616c3415b83a2151af0aa0bac01c60aca901f12534bf22e509a4dc"
+    },
+    {
+      "path": "include/storm/texture_address.h",
+      "sha256": "05970ff1166c1ee34a9d38ef56492fdb9ad34417b705980d993c9bb0c4d7a15f"
     }
   ],
   "ogre_archives": [

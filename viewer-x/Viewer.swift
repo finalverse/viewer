@@ -80,18 +80,18 @@ struct Home:View {
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:19) {
-                    if query.isEmpty,let earth=model.entries.first {
+                    if query.isEmpty,let featured=model.entries.first {
                         ZStack(alignment:.bottomLeading){
-                            Cover(slug:"earth")
+                            Cover(slug:featured.id)
                             LinearGradient(colors:[.black.opacity(0.79),.black.opacity(0.28),.clear],startPoint:.leading,endPoint:.trailing)
                             VStack(alignment:.leading,spacing:8){
-                                Text("PLANETARY ATLAS").font(.system(size:11,weight:.semibold)).tracking(2.3).foregroundStyle(accent)
-                                Text("Living Earth").font(.system(size:51,weight:.medium,design:.serif))
-                                Text("From orbit to the streets of Beijing.").font(.system(size:15)).foregroundStyle(.white.opacity(0.88))
-                                Button{model.open(earth)}label:{HStack{Text("Explore Earth");Image(systemName:"arrow.right")}.font(.system(size:13,weight:.semibold)).foregroundStyle(canvas).padding(.vertical,10).padding(.horizontal,16).background(accent,in:Capsule())}.buttonStyle(.plain).padding(.top,6)
+                                Text(featured.area.uppercased()).font(.system(size:11,weight:.semibold)).tracking(2.3).foregroundStyle(accent)
+                                Text(featured.title).font(.system(size:51,weight:.medium,design:.serif))
+                                Text(featured.summary).font(.system(size:15)).foregroundStyle(.white.opacity(0.88))
+                                Button{model.open(featured)}label:{HStack{Text("Explore");Image(systemName:"arrow.right")}.font(.system(size:13,weight:.semibold)).foregroundStyle(canvas).padding(.vertical,10).padding(.horizontal,16).background(accent,in:Capsule())}.buttonStyle(.plain).padding(.top,6)
                             }.padding(27)
                         }.frame(height:245).clipShape(RoundedRectangle(cornerRadius:16)).overlay(alignment:.bottomTrailing){
-                            Text("Cover illustration").font(.caption2).foregroundStyle(.white.opacity(0.8)).padding(11)
+                            Text(featured.artwork).font(.caption2).foregroundStyle(.white.opacity(0.8)).padding(11)
                         }
                     }
                     HStack(alignment:.firstTextBaseline){
@@ -99,7 +99,7 @@ struct Home:View {
                         Spacer()
                         Button{model.loadFile()} label:{Label("Import pack",systemImage:"square.and.arrow.down")}.buttonStyle(.plain).foregroundStyle(accent)
                     }
-                    let visible=model.entries.filter{ item in query.isEmpty ? item.id != "earth" : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query)}
+                    let visible=model.entries.filter{ item in query.isEmpty ? item.id != model.entries.first?.id : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query)}
                     if visible.isEmpty {Text("No destinations match your search.").foregroundStyle(.secondary)}
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:220,maximum:480),spacing:16)],alignment:.leading,spacing:15){
                         ForEach(visible){ item in

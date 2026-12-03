@@ -100,6 +100,7 @@ struct RealityProxy {
 // the default geographic experience.
 struct RealityBase {
   bool present = false;
+  std::string lightingDigest, lightingStatus = "none";
   std::string context, fwd, cas, definition, style = "cinematic", label;
   double sunElevation = 38.0, sunAzimuth = 135.0, far = 1600.0;
 };
@@ -144,6 +145,9 @@ class RealityScene {
   }
 
   void release(storm::Renderer &r) {
+    if (!base.lightingDigest.empty() && r.irradiance_volume_active()) r.clear_irradiance_volume();
+    if (r.environment() == storm::Renderer::Environment::LocalProbe)
+      r.set_environment(storm::Renderer::Environment::None);
     for (auto &rep : reps) {
       if (rep.cloud) r.remove_splat_cloud(rep.cloud);
       for (auto m : rep.meshes) r.remove_object(m);
@@ -247,6 +251,10 @@ class RealityScene {
       this->base.fwd = str(b, "fwd");
       this->base.cas = str(b, "cas");
       this->base.definition = str(b, "definition_sha256");
+      this->base.lightingDigest = str(b, "lighting_volume_sha256");
+      const auto &digest = this->base.lightingDigest;
+      need(digest.empty() || (digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos),
+           "base lighting digest");
       this->base.style = str(b, "style", "cinematic");
       this->base.label = str(b, "label", "Genesis procedural architecture");
       if (b.HasMember("sun_elevation_deg")) this->base.sunElevation = std::clamp(b["sun_elevation_deg"].GetDouble(), -30.0, 90.0);
@@ -806,6 +814,7 @@ class RealityScene {
     w.Key("schema"); w.String("finalverse.reality-status/1");
     w.Key("scene"); w.String(id.c_str());
     w.Key("title"); w.String(title.c_str());
+    w.Key("lighting_volume"); w.String(base.lightingStatus.c_str());
     w.Key("mode"); w.String(mode.c_str());
     w.Key("frame"); w.String(frameId.c_str());
     w.Key("units"); w.String(units.c_str());
