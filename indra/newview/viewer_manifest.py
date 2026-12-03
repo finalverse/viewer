@@ -80,6 +80,7 @@ class ViewerManifest(LLManifest):
                 self.exclude("logcontrol-dev.xml")
                 self.path("*.ini")
                 self.path("*.xml")
+                self.path("finalverse_strings.json")
 
                 # include the entire shaders directory recursively
                 self.path("shaders")

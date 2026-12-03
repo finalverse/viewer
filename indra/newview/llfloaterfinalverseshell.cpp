@@ -20,6 +20,8 @@
 
 #include "llfloaterreg.h"
 #include "llfocusmgr.h"
+#include "lldir.h"
+#include "llfinalverseshelllayout.h"
 #include "llfontgl.h"
 #include "llimage.h"
 #include "llimagejpeg.h"
@@ -105,32 +107,26 @@ S32 width(const std::string& s, int size = 1, bool bold = false) { return font(s
 S32 lineHeight(int size) { return (S32)font(size)->getLineHeight() + 4; }
 std::string clip(const std::string& s, S32 maxW, int size, bool bold = false)
 {
+    if (maxW <= 0 || s.empty()) return {};
     if (width(s, size, bold) <= maxW) return s;
+    auto clusters = finalverse::shell::textClusters(s);
     std::string out = s;
-    while (!out.empty() && width(out + "…", size, bold) > maxW)
+    while (!clusters.empty() && width(out + "…", size, bold) > maxW)
     {
-        out.pop_back();
-        while (!out.empty() && (out.back() & 0xC0) == 0x80) out.pop_back();
+        out.resize(out.size() - clusters.back().size());
+        clusters.pop_back();
     }
-    return out + "…";
+    return width("…", size, bold) <= maxW ? out + "…" : std::string();
 }
 S32 wrapped(const std::string& s, S32 x, S32 y, S32 maxWidth, const LLColor4& c, int size, S32 maxLines)
 {
-    std::istringstream words(s);
-    std::string word, line;
-    S32 lines = 0;
-    const S32 lh = lineHeight(size);
-    auto flush = [&] {
-        if (!line.empty() && lines < maxLines) { text(lines + 1 == maxLines ? clip(line, maxWidth, size) : line, x, y, c, size); y -= lh; ++lines; }
-        line.clear();
-    };
-    while (words >> word)
+    const auto lines = finalverse::shell::wrap(s, maxWidth, [=](const std::string& value) { return width(value, size); });
+    for (S32 i = 0; i < std::min<S32>(maxLines, lines.size()); ++i)
     {
-        const std::string next = line.empty() ? word : line + " " + word;
-        if (width(next, size) > maxWidth && !line.empty()) { flush(); line = word; }
-        else line = next;
+        const bool omitted = i + 1 == maxLines && (size_t)maxLines < lines.size();
+        text(clip(lines[i] + (omitted ? "…" : ""), maxWidth, size), x, y, c, size);
+        y -= lineHeight(size);
     }
-    flush();
     return y;
 }
 
@@ -305,42 +301,22 @@ double num(const bj::value& v) { return v.is_double() ? v.as_double() : v.is_int
 std::string L(const std::string& key)
 {
     static const bool zh = [] { const char* l = std::getenv("FINALVERSE_LANG"); return l && std::string(l).rfind("zh", 0) == 0; }();
-    static const std::map<std::string, std::pair<std::string, std::string>> table = {
-        { "auto", { "Auto", "自动" } }, { "photographic", { "Photographic", "实景" } }, { "procedural", { "Procedural", "程序化" } },
-        { "engineering", { "Engineering", "工程" } }, { "evidence", { "Evidence", "证据" } },
-        { "mode.auto", { "Best available representation for where you are", "根据位置自动选择最合适的表示" } },
-        { "mode.photographic", { "Captured appearance, shown as captured (never relit)", "采集的真实外观，按原样呈现（不重新打光）" } },
-        { "mode.procedural", { "Editable generated geometry", "可编辑的生成几何" } },
-        { "mode.engineering", { "Measured samples and validated proxies", "测量样本与已验证代理" } },
-        { "mode.evidence", { "Sources, capture coverage and uncertainty", "数据来源、采集覆盖与不确定性" } },
-        { "analysis.field", { "SIMULATED FIELD", "模拟场" } },
-        { "reality.title", { "PHOTOGRAPHIC REALITY", "实景重建" } },
-        { "earth.title", { "LIVING EARTH", "实景地球" } },
-        { "earth.above", { "above ground", "离地" } },
-        { "earth.flying", { "flying", "飞行中" } },
-        { "earth.planet", { "Planet", "行星" } },
-        { "earth.region", { "Region", "区域" } },
-        { "earth.metro", { "Metropolis", "都市" } },
-        { "earth.neighborhood", { "Neighborhood", "街区" } },
-        { "earth.street", { "Street", "街道" } },
-        { "captured", { "CAPTURED", "实景采集" } }, { "approx", { "APPROX. REGISTERED", "近似配准" } }, { "registered", { "REGISTERED", "已配准" } },
-        { "unregistered", { "UNREGISTERED", "未配准" } },
-        { "inspector", { "CAPTURED SURFACE", "采集表面" } }, { "surface", { "Surface", "表面" } }, { "entity", { "Entity", "实体" } },
-        { "confidence", { "Association", "关联" } }, { "source", { "Source", "来源" } }, { "licence", { "Licence", "许可" } },
-        { "registration", { "Registration", "配准" } }, { "geometry", { "Geometry", "几何" } }, { "distance", { "Distance", "距离" } },
-        { "alternatives", { "Representations", "可用表示" } },
-        { "measured", { "measured points; splat surface is inferred", "测量点；高斯面为推断" } },
-        { "unassociated", { "Unassociated captured surface", "未关联的采集表面" } },
-        { "proposal", { "proposal", "提案" } }, { "validated", { "validated", "已验证" } },
-        { "walk.hint", { "W/S/A/D walk · drag to look · click to inspect · M representation · N measure · Esc leave", "W/S/A/D 行走 · 拖动环视 · 点击检查 · M 切换表示 · N 测量 · Esc 离开" } },
-        { "measure", { "MEASURE", "测量" } }, { "measure.first", { "Click the first point", "点击第一个点" } }, { "measure.second", { "Click the second point", "点击第二个点" } },
-        { "measure.note", { "Approximate: scale is not surveyed", "近似值：尺度未经测绘验证" } },
-        { "notrelit", { "Captured appearance · not relit", "采集外观 · 未重新打光" } },
-        { "blocked", { "Blocked by a collision proxy", "被碰撞代理阻挡" } },
-    };
-    auto it = table.find(key);
-    if (it == table.end()) return key;
-    return zh ? it->second.second : it->second.first;
+    static const bj::object table = [] {
+        try {
+            const auto bytes = readSmall(gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, "finalverse_strings.json"), 128 * 1024);
+            return bj::parse(bytes).as_object();
+        } catch (const std::exception& e) {
+            LL_WARNS("FinalverseShell") << "Cannot load interface strings: " << e.what() << LL_ENDL;
+            return bj::object{};
+        }
+    }();
+    const auto* locale = table.if_contains(zh ? "zh-Hans" : "en");
+    if (locale && locale->is_object())
+        if (const auto* value = locale->as_object().if_contains(key); value && value->is_string()) return std::string(value->as_string());
+    const auto* english = table.if_contains("en");
+    if (english && english->is_object())
+        if (const auto* value = english->as_object().if_contains(key); value && value->is_string()) return std::string(value->as_string());
+    return key;
 }
 std::string fmt(double v, int digits)
 {
@@ -2970,6 +2946,7 @@ struct Hit
 
 enum class Mode { Explore = 0, Create = 1, Analyze = 2, Develop = 3 };
 const char* modeName(Mode m) { static const char* n[] = { "Explore", "Create", "Analyze", "Develop" }; return n[(int)m]; }
+std::string modeLabel(Mode m) { static const char* keys[] = { "workspace.explore", "workspace.create", "workspace.analyze", "workspace.develop" }; return L(keys[(int)m]); }
 }  // namespace
 
 // ====================================================================== floater
@@ -3161,6 +3138,7 @@ bool LLFloaterFinalverseShell::postBuild()
         else if (lower == "home") m->engine->post([this] { m->engine->navigate(m->engine->startEntity); });
         else m->engine->post([this, t] { m->engine->ask(t); });
     });
+    getChild<LLLineEditor>("ask")->setLabel(LLStringExplicit(L("ask.placeholder")));
     setBackgroundVisible(false);
     arrange();
     return true;
@@ -3570,15 +3548,22 @@ void LLFloaterFinalverseShell::draw()
     // ================================================================ top bar
     const S32 top = H - 18;
     brandMark(34, (F32)top - 20, 1.f, (float)t);
+    S32 brandRight = 56;
     {
         // Letter-spaced wordmark.
         S32 x = 56;
         const std::string word = "FINALVERSE";
         for (char ch : word) { x = text(std::string(1, ch), x, top - 26, T.ink, 1, true) + 3; }
+        brandRight = x;
     }
+    // Every top-bar group shares one measured horizontal budget.
+    const bool iconOnly = W < 1440 || gScale > 1;
+    const S32 modeWidth = iconOnly ? 44 : 100;
+    const S32 modesRight = brandRight + 20 + 4 * modeWidth;
+    const S32 pillTextBudget = finalverse::shell::headerTextBudget(W, modesRight);
     // Mode switch (segmented control).
     {
-        const S32 segW = compact ? 84 : 100, n = 4, totalW = segW * n, x0 = (W - totalW) / 2, y0 = top - 6, y1 = top - 40;
+        const S32 segW = modeWidth, n = 4, totalW = segW * n, x0 = brandRight + 20, y0 = top - 6, y1 = top - 40;
         panel(x0 - 4, y0 + 2, x0 + totalW + 4, y1 - 2, 18.f, true);
         static const Icon icons[] = { Icon::Compass, Icon::Plus, Icon::Ruler, Icon::Code };
         for (int i = 0; i < n; ++i)
@@ -3589,7 +3574,7 @@ void LLFloaterFinalverseShell::draw()
             if (sel) roundRect(l + 2, y0 - 2, r - 2, y1 + 2, 15.f, T.accentSoft);
             if (m->focused(id)) focusRing(LLRect(l + 2, y0 - 2, r - 2, y1 + 2), 14);
             icon(icons[i], (F32)l + 20, (F32)(y0 + y1) / 2, sel ? T.accent : T.ink3, .9f);
-            text(modeName((Mode)i), l + 34, (y0 + y1) / 2 - 5, sel ? T.ink : T.ink2, 0, sel);
+            if (!iconOnly) text(modeLabel((Mode)i), l + 34, (y0 + y1) / 2 - 5, sel ? T.ink : T.ink2, 0, sel);
             m->hit(LLRect(l, y0, r, y1), [this, i] { m->mode = (Mode)i; }, id);
         }
     }
@@ -3599,43 +3584,46 @@ void LLFloaterFinalverseShell::draw()
         // Ω-XXVII: never an unexplained "offline". Without a configured spatial service the world on screen is
         // local (a cached captured scene or a local draft) and says so in a neutral colour; a configured service
         // that stopped answering is "reconnecting" (warn), and "unreachable" (bad) only after 15 s of failures.
-        std::string label = "OFFLINE";
+        std::string label = L("status.offline");
         LLColor4 col = T.ink2;
         if (!v->spatialUp)
         {
-            if (!v->spatialConfigured) { label = v->localDraft ? "LOCAL DRAFT" : v->reality.active ? "OFFLINE · CACHED" : "OFFLINE"; col = T.ink2; }
-            else if (v->spatialDownForS < 15.0) { label = "RECONNECTING"; col = T.warn; }
-            else { label = "SPATIAL UNREACHABLE"; col = T.bad; }
+            if (!v->spatialConfigured) { label = v->localDraft ? L("status.draft") : v->reality.active ? L("status.cached") : L("status.offline"); col = T.ink2; }
+            else if (v->spatialDownForS < 15.0) { label = L("status.reconnecting"); col = T.warn; }
+            else { label = L("status.unreachable"); col = T.bad; }
         }
         if (v->spatialUp)
         {
-            if (!v->liveConfigured) { label = "CONNECTED"; col = T.live; }
-            else if (state == MS_REPLICA_LIVE) { label = "LIVE"; col = T.live; }
-            else if (state == MS_REPLICA_SYNCING || state == MS_REPLICA_CONNECTING) { label = "SYNCING"; col = T.warn; }
-            else if (state == MS_REPLICA_BACKOFF) { label = "RECONNECTING"; col = T.warn; }
-            else { label = "WORLD OFFLINE"; col = T.warn; }
+            if (!v->liveConfigured) { label = L("status.connected"); col = T.live; }
+            else if (state == MS_REPLICA_LIVE) { label = L("status.live"); col = T.live; }
+            else if (state == MS_REPLICA_SYNCING || state == MS_REPLICA_CONNECTING) { label = L("status.syncing"); col = T.warn; }
+            else if (state == MS_REPLICA_BACKOFF) { label = L("status.reconnecting"); col = T.warn; }
+            else { label = L("status.worldoff"); col = T.warn; }
         }
         // Ω-XXII progressive disclosure: revision counters and editions are for Analyze/Develop
         std::string detail = m->mode == Mode::Explore ? (v->liveConfigured ? std::string("living world") : std::string()) : v->liveConfigured ? "rev " + std::to_string(v->live.revision) : v->server;
         if (!v->spatialUp && m->mode == Mode::Explore) detail = !v->spatialConfigured ? (v->reality.active ? "local scene · no service configured" : "no service configured") : "retrying every 2 s";
         if (m->mode == Mode::Develop && v->spatialUp) detail += " · ed " + std::to_string(v->edition);
-        const S32 pw = width(label, 0, true) + width(detail, 0) + 54, px = W - 20 - pw;
+        if (!m->diagnostics) detail.clear();
+        label = clip(label, pillTextBudget, 0, true);
+        detail = clip(detail, std::max(0, pillTextBudget - width(label, 0, true) - 8), 0);
+        const S32 pw = width(label, 0, true) + (detail.empty() ? 0 : width(detail, 0) + 8) + 42, px = W - 20 - pw;
         // Ω-XXII quality profile pill: visible, controllable, and honest about what the renderer applied
         {
             // Storm's presented frame rate (new renderer frames shown), not the UI redraw rate
             if (t - m->fpsT0 >= 1.0) { m->fpsShown = m->stormFrames / (t - m->fpsT0); m->stormFrames = 0; m->fpsT0 = t; }
             static const char* names[] = { "cinematic", "high", "balanced", "performance" };
-            static const char* labels[] = { "Cinematic", "High", "Balanced", "Performance" };
+            static const char* labels[] = { "quality.cinematic", "quality.high", "quality.balanced", "quality.performance" };
             int qi = 1;
             for (int i = 0; i < 4; ++i) if (eng->quality == names[i]) qi = i;
             uint32_t applied = 0;
             { std::lock_guard g(eng->nativeMetaM); applied = eng->nativeMeta.reserved; }
             const bool confirmed = applied == uint32_t(qi + 1);
-            const std::string ql = std::string(labels[qi]) + (confirmed ? "" : " · applying");
+            const std::string ql = clip(L(labels[qi]) + (confirmed || W < 1400 ? "" : " · " + L("quality.applying")), pillTextBudget, 0, true);
             // Ω-XXV: the frame rate is diagnostics, not the interface. While a still view is being
             // refined Storm deliberately presents identical frames at 15 Hz; showing "15 fps" there
             // read as a performance problem (it is not one), so the number appears only on request.
-            const std::string qd = (m->diagnostics && m->fpsShown > 0) ? "Storm " + fmt(m->fpsShown, 0) + " fps" : std::string();
+            const std::string qd = clip((m->diagnostics && m->fpsShown > 0) ? "Storm " + fmt(m->fpsShown, 0) + " fps" : std::string(), std::max(0, pillTextBudget - width(ql, 0, true) - 10), 0);
             const S32 qw = width(ql, 0, true) + (qd.empty() ? 0 : width(qd, 0) + 10) + 46, qx = px - 10 - qw;
             const LLRect qr(qx, top - 6, px - 10, top - 40);
             panel(qr.mLeft, qr.mTop, qr.mRight, qr.mBottom, 17.f, true);
@@ -3681,10 +3669,11 @@ void LLFloaterFinalverseShell::draw()
                 { std::lock_guard g(eng->nativeMetaM); presented = fvft::text(eng->nativeMeta.backend, sizeof eng->nativeMeta.backend); }
                 static const std::map<std::string, std::string> names = { { "auto", "Auto" }, { "storm", "Storm" }, { "eevee", "Eevee" }, { "cycles", "Cycles" } };
                 const bool refinedOnScreen = presented.rfind("Cycles", 0) == 0 || presented.rfind("Eevee", 0) == 0;
-                const std::string el = names.count(eng->renderEngine) ? names.at(eng->renderEngine) : eng->renderEngine;
+                const std::string el = clip(eng->renderEngine == "auto" ? L("auto") : names.count(eng->renderEngine) ? names.at(eng->renderEngine) : eng->renderEngine, pillTextBudget, 0, true);
                 std::string onScreen = presented.substr(0, presented.find(" over"));
                 if (onScreen.rfind("Cycles acc ", 0) == 0) onScreen = "Cycles · " + onScreen.substr(11) + " accumulated";   // Ω-XXV progressive accumulation
                 std::string ed = eng->renderEngine == "storm" ? std::string() : refinedOnScreen ? onScreen : dirState == "refining" ? "refining " + dirDetail : dirState == "navigating" ? "Storm · moving" : dirState == "waiting-for-gpu-lease" ? "Storm · waiting for GPU" : dirDetail.empty() ? std::string("Storm") : dirDetail;
+                ed = clip(ed, std::max(0, pillTextBudget - width(el, 0, true) - 10), 0);
                 const S32 ew = width(el, 0, true) + (ed.empty() ? 0 : width(ed, 0) + 10) + 46, ex = qx - 10 - ew;
                 const LLRect er(ex, top - 6, qx - 10, top - 40);
                 panel(er.mLeft, er.mTop, er.mRight, er.mBottom, 17.f, true);
@@ -4361,7 +4350,10 @@ void LLFloaterFinalverseShell::draw()
         static double finishedAt = 0;
         const bool terminal = ai.stage == "done" || ai.stage == "refused" || ai.stage == "cancelled";
         if (terminal && finishedId != ai.id + ai.stage) { finishedId = ai.id + ai.stage; finishedAt = t; }
-        const bool expired = terminal && t - finishedAt > (ai.answer.empty() ? 20.0 : 60.0);
+        static std::string dismissedThermal;
+        const bool thermalResult = ai.stage == "done" && ai.operation == "InspectThermalResult" && !ai.answer.empty();
+        // Evidence remains available until dismissed; reading a paginated report has no time limit.
+        const bool expired = thermalResult ? dismissedThermal == ai.id : terminal && t - finishedAt > (ai.answer.empty() ? 20.0 : 60.0);
         // Ω-XXVII: a navigation answer steps aside after a moment — the world it flies through is the result.
         // It folds into a one-line chip above the ask bar (click to expand again).
         static std::string expandedNav;
@@ -4375,6 +4367,60 @@ void LLFloaterFinalverseShell::draw()
             text(line, pl + 20, pb + 12, T.ink2, 0);
             if (m->focused("ai-chip")) focusRing(LLRect(pl, pt, pl + pw, pb), 16);
             m->hit(LLRect(pl, pt, pl + pw, pb), [id = ai.id] { expandedNav = id; }, "ai-chip");
+        }
+        else if (!expired && thermalResult)
+        {
+            const auto layout = finalverse::shell::analysisLayout(W, H, lineHeight(1));
+            const S32 left = layout.left, right = layout.right, top = layout.top, bottom = layout.bottom;
+            const S32 inner = right - left - 40, lh = layout.lineHeight;
+            static std::string detailId;
+            static size_t page = 0;
+            if (detailId != ai.id) { detailId = ai.id; page = 0; }
+            struct AnalysisLine { std::string value; LLColor4 colour; bool bold; };
+            std::vector<AnalysisLine> content;
+            auto append = [&](const std::string& value, const LLColor4& colour, bool bold = false) {
+                for (const auto& line : finalverse::shell::wrap(value, inner, [=](const std::string& x) { return width(x, 1, bold); }))
+                    content.push_back({line, colour, bold});
+            };
+            append(ai.answer, T.ink, true);
+            for (const auto& fact : ai.facts)
+            {
+                if (fact.first == "catalog") continue;
+                content.push_back({"", T.ink2, false});
+                const bool assumed = fact.first.find("assum") != std::string::npos;
+                append((assumed ? L("thermal.assumptions") : L("thermal.evidence")) + " · " + fact.first,
+                       assumed ? T.warn : T.derived, true);
+                append(fact.second, T.ink2);
+            }
+            if (!ai.general.empty()) { append(L("thermal.note"), T.warn, true); append(ai.general, T.ink2); }
+            const size_t perPage = layout.linesPerPage(), pages = std::max<size_t>(1, (content.size() + perPage - 1) / perPage);
+            page = std::min(page, pages - 1);
+            panel(left, top, right, bottom, 14.f, true);
+            text(clip(L("thermal.result"), inner - 92, 1, true), left + 20, top - 30, T.ink, 1, true);
+            text(clip(L("thermal.summary"), inner, 0, true), left + 20, top - 52, T.derived, 0, true);
+            LLRect close(right - 100, top - 6, right - 8, top - 42);
+            text(L("thermal.close"), close.getCenterX(), top - 30, T.ink2, 0, true, LLFontGL::HCENTER);
+            if (m->focused("thermal-close")) focusRing(close);
+            m->hit(close, [id = ai.id] { dismissedThermal = id; }, "thermal-close");
+            S32 y = layout.firstBaseline();
+            for (size_t i = page * perPage; i < std::min(content.size(), (page + 1) * perPage); ++i, y -= lh)
+                text(clip(content[i].value, inner, 1, content[i].bold), left + 20, y, content[i].colour, 1, content[i].bold);
+            const S32 controlY = bottom + 28;
+            auto control = [&](const std::string& label, S32 x, S32 w, const std::string& id, std::function<void()> action) {
+                LLRect rc(x, controlY + 14, x + w, controlY - 14);
+                if (m->focused(id)) focusRing(rc);
+                text(label, rc.getCenterX(), controlY - 5, T.accent, 0, true, LLFontGL::HCENTER);
+                m->hit(rc, action, id);
+            };
+            control(L("thermal.copy"), left + 10, 110, "thermal-copy", [ai] {
+                std::string report = ai.subject + "\n" + ai.answer + "\n";
+                for (const auto& fact : ai.facts) report += fact.first + ": " + fact.second + "\n";
+                report += ai.general;
+                gViewerWindow->getWindow()->copyTextToClipboard(utf8str_to_wstring(report));
+            });
+            if (page > 0) control(L("thermal.previous"), right - 252, 82, "thermal-prev", [] { --page; });
+            text(std::to_string(page + 1) + " / " + std::to_string(pages), right - 132, controlY - 5, T.ink2, 0, false, LLFontGL::HCENTER);
+            if (page + 1 < pages) control(L("thermal.next"), right - 84, 72, "thermal-next", [] { ++page; });
         }
         else if (!ai.stage.empty() && !expired && !ai.answer.empty())
         {
@@ -4547,7 +4593,7 @@ void LLFloaterFinalverseShell::draw()
         std::string left = c.sceneTitle.empty() ? "" : c.sceneTitle;
         if (fr) left += "  ·  Storm " + fr->units + (fr->units == "millimetre" ? " (engineering)" : "");
         text(clip(left, W / 2 - 420, 0), 22, 32, T.ink3, 0);
-        std::string right = std::string(modeName(m->mode)) + "  ·  ? shortcuts";
+        std::string right = modeLabel(m->mode) + "  ·  ? " + L("shortcuts");
         if (!v->actionNote.empty() && m->mode == Mode::Create) right = v->actionNote;
         text(clip(right, W / 2 - 420, 0), W - 22, 32, T.ink3, 0, false, LLFontGL::RIGHT);
         if (!c.warnings.empty() && !compact) text(clip(c.warnings.front(), W / 2 - 420, 0), 22, 50, T.demo, 0);
@@ -4623,8 +4669,8 @@ void LLFloaterFinalverseShell::draw()
             m->hit(rc, f, id);
             return bx + bw + 8;
         };
-        S32 bx = button("Show source", cx + 16, "pick-source", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->ask("Show the source for building " + id); }); });
-        button("Refine with Blender", bx, "pick-refine", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->nearbyRefinement(0, 0, id); }); });
+        S32 bx = button(L("show.source"), cx + 16, "pick-source", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->ask("Show the source for building " + id); }); });
+        button(L("refine.blender"), bx, "pick-refine", [eng, id = v->geoPick.id] { eng->post([eng, id] { eng->nearbyRefinement(0, 0, id); }); });
     }
 
     // ================================================================ Ω-XXVI photographic reality HUD
@@ -4636,8 +4682,9 @@ void LLFloaterFinalverseShell::draw()
         const bool earthView = R.planet && !R.contentShown;   // Ω-XXVII: above the district, the planet is the representation
         // scene card (top-left, under the wordmark)
         {
-            std::string head = L("reality.title"), title = R.title, chips = R.chips;
+            std::string head = R.planet ? L("earth.title") : L("reality.title"), title = R.title, chips = R.chips;
             LLColor4 headCol = T.authentic;
+            if (R.planet) chips = R.frame;
             if (!R.fieldLegend.empty())
             {
                 head = L("analysis.field");
@@ -4653,12 +4700,15 @@ void LLFloaterFinalverseShell::draw()
                 title = R.planetLabel;
                 chips = ll.str() + "  ·  " + km(std::max(R.aboveM, 0.0)) + " " + L("earth.above") + (R.flying ? "  ·  " + L("earth.flying") : "");
             }
-            const S32 l = 24, t = H - 132, w = std::max({ width(title, 1, true), width(chips, 0), width(head, 0, true) }) + 40;
+            const S32 l = 24, t = H - 132;
+            const bool analysisActive = v->ai.stage == "done" && v->ai.operation == "InspectThermalResult" && !v->ai.answer.empty();
+            const S32 available = analysisActive ? std::max(200, W - 560) : W - 220;
+            const S32 w = std::min(available, std::max({ width(title, 1, true), width(chips, 0), width(head, 0, true) }) + 40);
             panel(l, t, l + w, t - 78, 14.f, true);
             dot((F32)l + 20, (F32)t - 18, 3.5f, headCol);
-            text(head, l + 30, t - 23, headCol, 0, true);
-            text(title, l + 16, t - 47, T.ink, 1, true);
-            text(chips, l + 16, t - 67, T.ink3, 0);
+            text(clip(head, w - 44, 0, true), l + 30, t - 23, headCol, 0, true);
+            text(clip(title, w - 32, 1, true), l + 16, t - 47, T.ink, 1, true);
+            text(clip(chips, w - 32, 0), l + 16, t - 67, T.ink3, 0);
             if (!R.fieldLegend.empty() && !earthView)
             {
                 for (int i = 0; i < 64; ++i)
@@ -4695,7 +4745,9 @@ void LLFloaterFinalverseShell::draw()
         // representation dock (bottom centre): the world stays the canvas
         if (!earthView)
         {
-            const S32 segW = compact ? 104 : 126, n = 5, totalW = segW * n, x0 = (W - totalW) / 2, y0 = 192, y1 = 156;
+            S32 measuredSegment = compact ? 104 : 126;
+            for (const auto* mode : modes) measuredSegment = std::max(measuredSegment, width(L(mode), 0, true) + 42);
+            const S32 segW = std::min(measuredSegment, (W - 48) / 5), n = 5, totalW = segW * n, x0 = (W - totalW) / 2, y0 = 192, y1 = 156;
             panel(x0 - 6, y0 + 6, x0 + totalW + 6, y1 - 6, 21.f, true);
             for (int i = 0; i < n; ++i)
             {
@@ -4705,12 +4757,12 @@ void LLFloaterFinalverseShell::draw()
                 if (sel) roundRect(l + 2, y0 - 2, r - 2, y1 + 2, 16.f, alpha(modeCol[i], .2f));
                 if (m->focused(id)) focusRing(LLRect(l + 2, y0 - 2, r - 2, y1 + 2), 15);
                 dot((F32)l + 18, (F32)(y0 + y1) / 2, sel ? 4.5f : 3.f, sel ? modeCol[i] : alpha(modeCol[i], .55f));
-                text(L(modes[i]), l + 30, (y0 + y1) / 2 - 5, sel ? T.ink : T.ink2, 0, sel);
+                text(clip(L(modes[i]), segW - 36, 0, sel), l + 30, (y0 + y1) / 2 - 5, sel ? T.ink : T.ink2, 0, sel);
                 m->hit(LLRect(l, y0, r, y1), [eng, mode = std::string(modes[i])] { eng->post([eng, mode] { eng->realityMode(mode); }); }, id);
             }
-            std::string cap = L("mode." + R.mode);
+            std::string cap = !R.fieldLegend.empty() && (R.mode == "engineering" || R.mode == "auto") ? L("mode.simulated") : L("mode." + R.mode);
             if (R.fieldLegend.empty() && (R.mode == "photographic" || R.mode == "auto")) cap += "  ·  " + L("notrelit");
-            text(cap, W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
+            text(clip(cap, W - 48, 0), W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
         }
         // walking hint
         if (!R.walkNote.empty())
@@ -5393,6 +5445,35 @@ void LLFloaterFinalverseShell::draw()
             std::string order;
             for (auto& id : m->focusOrder) order += id + "|";
             LL_INFOS("FinalverseShell") << "UITEST probe focus_order=" << order << " focus=" << m->focusIndex << " context=" << (v ? v->ctx.label : "") << " selected=" << (v ? v->selectedLabel : "") << LL_ENDL;
+        }
+        else if (cmd == "layoutcheck")
+        {
+            // Inspect the actual hit rectangles after native fonts and window scale
+            // have been applied. Scene picking targets are intentionally excluded.
+            bj::array controls, violations;
+            auto tracked = [](const std::string& id) {
+                return id.rfind("mode-", 0) == 0 || id.rfind("thermal-", 0) == 0 ||
+                    id.rfind("reality-", 0) == 0 || id == "quality" || id == "engine";
+            };
+            for (size_t i = 0; i < m->hits.size(); ++i)
+            {
+                const auto& a = m->hits[i];
+                if (!tracked(a.id)) continue;
+                controls.push_back(bj::object{{"id", a.id}, {"bounds", bj::array{a.rect.mLeft, a.rect.mBottom, a.rect.mRight, a.rect.mTop}}});
+                if (a.rect.mLeft < 0 || a.rect.mBottom < 0 || a.rect.mRight > W || a.rect.mTop > H)
+                    violations.emplace_back("outside: " + a.id);
+                for (size_t j = i + 1; j < m->hits.size(); ++j)
+                {
+                    const auto& b = m->hits[j];
+                    if (tracked(b.id) && std::max(a.rect.mLeft, b.rect.mLeft) < std::min(a.rect.mRight, b.rect.mRight) &&
+                        std::max(a.rect.mBottom, b.rect.mBottom) < std::min(a.rect.mTop, b.rect.mTop))
+                        violations.emplace_back("overlap: " + a.id + " / " + b.id);
+                }
+            }
+            const bj::object report{{"schema", "finalverse.experiencelab-layout/1"}, {"width", W}, {"height", H},
+                {"text_scale", gScale}, {"line_height", lineHeight(1)}, {"controls", controls}, {"violations", violations}};
+            writePrivate(fs::path(eng->frames) / "experience-layout.json", bj::serialize(report));
+            LL_INFOS("FinalverseShell") << "LAYOUT " << bj::serialize(report) << LL_ENDL;
         }
         else if (cmd == "perf")
         {
