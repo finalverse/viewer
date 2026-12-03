@@ -1,0 +1,22 @@
+#!/bin/bash
+set -eu
+if [[ $# != 5 ]]; then echo 'Usage: build.sh OUTPUT_DIRECTORY RENDERER OGRE_MEDIA CATALOG PACK_TOOL' >&2; exit 2; fi
+cd "$(dirname "$0")"
+app="$1/Finalverse Viewer X.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+xcrun clang++ -std=c++17 -mmacosx-version-min=13.0 -fobjc-arc -O2 -c Surface.mm -o "$tmp/surface.o"
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift "$tmp/surface.o" -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+cp -R art "$app/Contents/Resources/"
+cp "$5" "$app/Contents/Resources/realitypack.py"
+python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'
+import json,plistlib,sys
+from pathlib import Path
+contents=Path(sys.argv[1]);r=contents/"Resources"
+for p in sys.argv[2:]: assert Path(p).is_absolute() and Path(p).exists(),p
+(r/"runtime.json").write_text(json.dumps(dict(zip(("renderer","media","catalog"),sys.argv[2:]))))
+with (contents/"Info.plist").open("wb") as f:
+ plistlib.dump(dict(CFBundleName="Finalverse Viewer X",CFBundleIdentifier="org.finalverse.viewer-x",CFBundleExecutable="Finalverse Viewer X",CFBundlePackageType="APPL",CFBundleVersion="1",CFBundleShortVersionString="0.1",NSHighResolutionCapable=True,LSMinimumSystemVersion="13.0"),f)
+PY
+codesign --force --sign - "$app"

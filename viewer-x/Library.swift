@@ -1,0 +1,181 @@
+import AppKit
+import UniformTypeIdentifiers
+import SwiftUI
+
+struct Destination: Decodable, Identifiable {
+    let id, edition, title, area, summary, artwork: String
+    let bytes: Int
+    let zones: [String:String]
+}
+typealias Object = [String:Any]
+
+struct Configuration: Decodable {
+    let renderer, media, catalog: String
+    static func read() throws -> Configuration {
+        let url = Bundle.main.resourceURL!.appendingPathComponent("runtime.json")
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+}
+
+enum LibraryError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { if case let .message(text) = self { return text }; return nil }
+}
+func readObject(_ file: URL) throws -> Object {
+    guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf:file)) as? Object else {
+        throw LibraryError.message("The scene description could not be read.")
+    }
+    return object
+}
+final class Library: ObservableObject {
+    @Published var entries = [Destination]()
+    @Published var active: Destination?
+    @Published var ready = false
+    @Published var busy = false
+    @Published var message: String?
+    @Published var directory: URL?
+    @Published var station = 0
+    @Published var storage: Object = [:]
+    @Published var sourceOpen = false
+    private let worker = DispatchQueue(label:"org.finalverse.pack-worker", qos:.userInitiated)
+    private var config: Configuration?
+    private var process: Process?
+    private var root: URL?, scene: URL?, recipe = Object()
+    private var timer: Timer?
+    private var sequence = 0
+    private var pose: Object = [:]
+    private var generation = UUID()
+    init() {
+        do {
+            let c = try Configuration.read()
+            entries = try JSONDecoder().decode([Destination].self,from:Data(contentsOf:URL(fileURLWithPath:c.catalog)))
+            config=c
+        } catch { message=error.localizedDescription }
+    }
+    var geographic: Bool { recipe["planet"] != nil }
+    var stops: [String] {
+        if geographic { return ["Orbit","Region","District","Street","Building"] }
+        if active?.id == "engineering" {return ["Capture","Reference","Deviation"]}
+        if active?.id == "interior" {return ["Interior","Survey"]}
+        return ["Pavilion","Approach"]
+    }
+    func manage(_ action:String, _ args:[String]=[], done:@escaping (Object)->Void = {_ in}) {
+        guard let c=config else {return}
+        let script=Bundle.main.resourceURL!.appendingPathComponent("realitypack.py")
+        worker.async {
+            do {
+                let task=Process(), output=Pipe()
+                task.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+                task.arguments=[script.path,action,"--catalog",c.catalog,"--pid",String(ProcessInfo.processInfo.processIdentifier)]+args
+                if let path=ProcessInfo.processInfo.environment["FINALVERSE_PACK_LIBRARY"] {task.arguments! += ["--library",path]}
+                task.standardOutput=output; task.standardError=output
+                try task.run()
+                let data=output.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                guard task.terminationStatus==0 else {throw LibraryError.message(String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines))}
+                let result=try JSONSerialization.jsonObject(with:data) as? Object ?? [:]
+                DispatchQueue.main.async {if result["items"] != nil { self.storage=result }; done(result)}
+            } catch {DispatchQueue.main.async {self.busy=false;self.message=error.localizedDescription}}
+        }
+    }
+    func open(_ item:Destination) {
+        close()
+        let token=generation
+        active=item; busy=true
+        manage("open",["--pack",item.id]) { state in
+            guard self.generation==token, let path=state["scene"] as? String else{return}
+            do {try self.launch(URL(fileURLWithPath:path),item:item)} catch {self.message=error.localizedDescription;self.close()}
+        }
+    }
+    private func launch(_ url:URL,item:Destination) throws {
+        guard let c=config else{return}
+        recipe=try readObject(url); scene=url
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("fv-viewer-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        root=folder
+        let out=folder.appendingPathComponent("frames"), task=Process()
+        task.currentDirectoryURL=folder;task.executableURL=URL(fileURLWithPath:c.renderer)
+        task.arguments=[c.media,out.path,"2000000","hidden"]
+        var env=ProcessInfo.processInfo.environment
+        env["FINALVERSE_STORM_SIZE"]="1280x720"; env["FINALVERSE_STORM_QUALITY"]="high"
+        task.environment=env
+        let log=folder.appendingPathComponent("renderer.log")
+        FileManager.default.createFile(atPath:log.path,contents:nil)
+        let stream=try FileHandle(forWritingTo:log)
+        task.standardError=stream;task.standardOutput=stream
+        let token=generation
+        task.terminationHandler={ p in
+            try? stream.close()
+            DispatchQueue.main.async {
+                if self.generation==token {
+                    self.busy=false
+                    self.message="Storm closed (code \(p.terminationStatus)). Its diagnostic log is in \(log.path)."
+                } else {try? FileManager.default.removeItem(at:folder)}
+            }
+        }
+        try task.run();process=task
+        let started=Date()
+        timer=Timer.scheduledTimer(withTimeInterval:0.1,repeats:true){ t in
+            guard self.generation==token else{t.invalidate();return}
+            if self.directory==nil && FileManager.default.fileExists(atPath:out.appendingPathComponent("transport.json").path) {
+                self.directory=out
+                self.go(item.id=="earth" ? 0 : self.geographic ? 3 : 0, animated:false)
+            }
+            if self.ready { t.invalidate() }
+            else if Date().timeIntervalSince(started)>35 {
+                t.invalidate();self.busy=false
+                self.message="Storm has not presented this destination. Diagnostic log: "+log.path
+            }
+        }
+    }
+    func close() {
+        generation=UUID();timer?.invalidate();timer=nil
+        if process?.isRunning==true {process?.terminate()}
+        if active != nil {manage("release")}
+        process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
+    }
+    func go(_ index:Int,animated:Bool=true) {
+        guard let scene=scene, stops.indices.contains(index) else{return}
+        station=index
+        var p=recipe["start"] as? Object ?? [:]
+        if geographic, let planet=recipe["planet"] as? Object, let a=planet["anchor"] as? [Double] {
+            if index<3 {
+                p.removeValue(forKey:"eye")
+                p["geodetic"]=[a[0],a[1],[12000000.0,56000.0,2200.0][index]]
+                p["yaw"]=0.0;p["pitch"] = -1.53
+            } else if index==4,let proxies=recipe["proxies"] as? [Object],let center=proxies.first?["centre"] as? [Double] {
+                p["eye"]=[center[0],center[1]+8,center[2]+20];p["yaw"]=0.0;p["pitch"] = -0.34
+            }
+        } else if active?.id=="engineering" {p["mode"]=["auto","procedural","engineering"][index]}
+        else if active?.id=="interior" {p["mode"]=index==0 ? "photographic":"engineering"}
+        else if index==1 {p["eye"]=[18.0,6.0,48.0];p["yaw"]=0.3;p["pitch"]=0.03}
+        p["scene"]=scene.path; pose=p
+        send(flight:animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.8:0)
+    }
+    func adjust(yaw:Double=0,pitch:Double=0,zoom:Double=0) {
+        guard ready else{return}
+        pose["yaw"]=(pose["yaw"] as? Double ?? 0)+yaw
+        pose["pitch"]=min(1.53,max(-1.53,(pose["pitch"] as? Double ?? 0)+pitch))
+        pose["fov_deg"]=min(100,max(20,(pose["fov_deg"] as? Double ?? 58)+zoom))
+        send(flight:0)
+    }
+    private func send(flight:Double) {
+        guard let dir=directory else{return}
+        sequence+=1
+        var p=pose;p["flight_s"]=flight
+        let command:Object=["schema":"finalverse.storm-scene-context/0.3","context":"4f9d0c8e-0000-5000-8000-0000000000d4",
+                    "sequence":sequence,"kind":"reality","transition":"none","quality":"high","reality":p]
+        do {try JSONSerialization.data(withJSONObject:command).write(to:dir.appendingPathComponent("context.json"),options:.atomic)}
+        catch {message=error.localizedDescription}
+    }
+    func loadFile() {
+        let panel=NSOpenPanel();panel.allowedContentTypes=[UTType(filenameExtension:"frp")!];panel.allowsMultipleSelection=false
+        if panel.runModal() == .OK,let f=panel.url {manage("import",["--file",f.path]){result in
+            if let id=result["selected"] as? String, let d=self.entries.first(where:{$0.id==id}) {self.open(d)}
+        }}
+    }
+    func export(_ d:Destination) {
+        let p=NSSavePanel();p.nameFieldStringValue=d.id+".frp"
+        if p.runModal() == .OK, let f=p.url {manage("export",["--file",f.path,"--pack",d.id])}
+    }
+}

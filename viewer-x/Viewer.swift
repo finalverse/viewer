@@ -1,0 +1,222 @@
+import SwiftUI
+import AppKit
+import MetalKit
+private let canvas=Color(red:0.048,green:0.068,blue:0.085)
+private let panel=Color(red:0.083,green:0.11,blue:0.13)
+private let accent=Color(red:0.60,green:0.87,blue:0.84)
+
+struct Cover: View {
+    let slug:String
+    var body:some View {
+        GeometryReader { box in
+            if let url=Bundle.main.url(forResource:slug,withExtension:"jpg",subdirectory:"art"),
+               let image=NSImage(contentsOf:url) {
+                Image(nsImage:image).resizable().aspectRatio(contentMode:.fill)
+                    .frame(width:box.size.width,height:box.size.height).clipped().accessibilityHidden(true)
+            }
+        }
+    }
+}
+struct Wordmark:View {
+    var body:some View {
+        HStack(spacing:9) {
+            Image(systemName:"globe.europe.africa.fill").font(.system(size:20)).foregroundStyle(accent)
+            Text("FINALVERSE").font(.system(size:15,weight:.bold)).tracking(2.1)
+        }
+    }
+}
+struct Surface: NSViewRepresentable {
+    let dir:URL
+    let model:Library
+    func makeNSView(context:Context)->FVSurface {
+        let view=FVSurface(frame:.zero,device:MTLCreateSystemDefaultDevice())
+        view.frameDirectory=dir.path
+        view.firstFrame={ [weak model] in
+            guard model?.directory==dir else{return}
+            model?.ready=true;model?.busy=false
+        }
+        view.setAccessibilityLabel("Live Storm scene")
+        return view
+    }
+    func updateNSView(_ view:FVSurface, context:Context){}
+}
+
+struct DestinationCard:View {
+    let item:Destination
+    let action:()->Void
+    @State private var hovering=false
+    var body:some View {
+        Button(action:action){
+            VStack(alignment:.leading,spacing:0){
+                Cover(slug:item.id).frame(height:119)
+                HStack {
+                    VStack(alignment:.leading,spacing:4){
+                        Text(item.title).font(.system(size:17,weight:.semibold))
+                        Text(item.area).font(.system(size:12)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName:"arrow.up.right").foregroundStyle(hovering ? accent:.secondary)
+                }.padding(.horizontal,15).padding(.vertical,11)
+            }.background(panel).clipShape(RoundedRectangle(cornerRadius:12))
+                .overlay(RoundedRectangle(cornerRadius:12).stroke(hovering ? accent.opacity(0.8):.white.opacity(0.09),lineWidth:1))
+        }.buttonStyle(.plain).onHover{hovering=$0}.accessibilityLabel("Open "+item.title)
+          .help(item.summary+"  •  "+item.artwork)
+    }
+}
+
+struct Home:View {
+    @ObservedObject var model:Library
+    @Binding var storage:Bool
+    @State private var query=""
+    var body:some View {
+        VStack(spacing:0){
+            HStack {
+                Wordmark()
+                Spacer()
+                HStack(spacing:6){Image(systemName:"magnifyingglass");TextField("Find a destination",text:$query).textFieldStyle(.plain)}
+                    .padding(.vertical,7).padding(.horizontal,11).frame(width:190).background(.white.opacity(0.06),in:Capsule())
+                Button{storage=true;model.manage("status")} label:{Image(systemName:"externaldrive")}.buttonStyle(.plain).padding(.leading,12).help("Manage local storage").accessibilityLabel("Manage local storage")
+            }.padding(.horizontal,30).frame(height:58)
+            Divider()
+            ScrollView {
+                VStack(alignment:.leading,spacing:19) {
+                    if query.isEmpty,let earth=model.entries.first {
+                        ZStack(alignment:.bottomLeading){
+                            Cover(slug:"earth")
+                            LinearGradient(colors:[.black.opacity(0.79),.black.opacity(0.28),.clear],startPoint:.leading,endPoint:.trailing)
+                            VStack(alignment:.leading,spacing:8){
+                                Text("PLANETARY ATLAS").font(.system(size:11,weight:.semibold)).tracking(2.3).foregroundStyle(accent)
+                                Text("Living Earth").font(.system(size:51,weight:.medium,design:.serif))
+                                Text("From orbit to the streets of Beijing.").font(.system(size:15)).foregroundStyle(.white.opacity(0.88))
+                                Button{model.open(earth)}label:{HStack{Text("Explore Earth");Image(systemName:"arrow.right")}.font(.system(size:13,weight:.semibold)).foregroundStyle(canvas).padding(.vertical,10).padding(.horizontal,16).background(accent,in:Capsule())}.buttonStyle(.plain).padding(.top,6)
+                            }.padding(27)
+                        }.frame(height:245).clipShape(RoundedRectangle(cornerRadius:16)).overlay(alignment:.bottomTrailing){
+                            Text("Cover illustration").font(.caption2).foregroundStyle(.white.opacity(0.8)).padding(11)
+                        }
+                    }
+                    HStack(alignment:.firstTextBaseline){
+                        Text(query.isEmpty ? "Reality library":"Search results").font(.system(size:26,weight:.medium))
+                        Spacer()
+                        Button{model.loadFile()} label:{Label("Import pack",systemImage:"square.and.arrow.down")}.buttonStyle(.plain).foregroundStyle(accent)
+                    }
+                    let visible=model.entries.filter{ item in query.isEmpty ? item.id != "earth" : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query)}
+                    if visible.isEmpty {Text("No destinations match your search.").foregroundStyle(.secondary)}
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:220,maximum:480),spacing:16)],alignment:.leading,spacing:15){
+                        ForEach(visible){ item in
+                            DestinationCard(item:item){model.open(item)}.contextMenu{
+                                Button("Explore "+item.title){model.open(item)}
+                                Button("Export reality pack…"){model.export(item)}
+                                Text(item.artwork)
+                            }
+                        }
+                    }
+                }.padding(.horizontal,30).padding(.vertical,20)
+            }
+        }.background(canvas)
+    }
+}
+struct Journey:View {
+    @ObservedObject var model:Library
+    let item:Destination
+    @State private var last=CGSize.zero
+    var body:some View{
+        ZStack{
+            canvas
+            if let d=model.directory{Surface(dir:d,model:model).id(d).accessibilityLabel("Storm viewport")}
+            if !model.ready {
+                VStack(spacing:12){ProgressView();Text("Opening "+item.title).font(.headline);Text("Preparing the local scene").foregroundStyle(.secondary)}
+            }
+            if model.ready {
+                Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:2).onChanged{p in
+                    model.adjust(yaw:Double(p.translation.width-last.width)*0.003,pitch:Double(p.translation.height-last.height)*0.003)
+                    last=p.translation
+                }.onEnded{_ in last = .zero})
+            }
+            VStack{
+                HStack{
+                    Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
+                    Divider().frame(height:18)
+                    Text(item.title).font(.headline)
+                    Spacer()
+                    Button{model.sourceOpen.toggle()} label:{Label("Sources",systemImage:"info.circle")}.buttonStyle(.plain)
+                }.padding(.horizontal,22).frame(height:48).background(.ultraThinMaterial)
+                if model.sourceOpen {
+                    HStack {
+                        Spacer()
+                        VStack(alignment:.leading,spacing:9){
+                            Text(item.area).font(.title3.bold());Text(item.summary)
+                            if let core=item.zones["core"]{Text("Core · "+core)}
+                            if let halo=item.zones["halo"]{Text("Halo · "+halo)}
+                            if let frontier=item.zones["frontier"]{Text("Frontier · "+frontier)}
+                            if model.geographic { Text("NASA Blue Marble · Copernicus Sentinel-2 · Terrain Tiles · Overture. Building heights and façades are illustrative.").foregroundStyle(.secondary)}
+                            Button("Show installed source files"){if let src=model.storage["scene"] as? String {NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:src)])}}
+                        }.padding(18).frame(width:315,alignment:.leading).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))
+                    }.padding(.horizontal,18)
+                }
+                Spacer()
+                if model.ready{
+                    HStack(spacing:7){
+                        ForEach(Array(model.stops.enumerated()),id:\.offset){idx,name in
+                            Button{model.go(idx)}label:{Text(name).font(.system(size:13,weight:.medium)).padding(.horizontal,12).padding(.vertical,8)
+                                .foregroundStyle(model.station==idx ? canvas:.white)
+                                .background(model.station==idx ? accent:Color.clear,in:Capsule())}
+                                .buttonStyle(.plain).keyboardShortcut(KeyEquivalent(Character(String(idx+1))),modifiers:[])
+                        }
+                        Divider().frame(height:19)
+                        Button{model.adjust(zoom:-5)}label:{Image(systemName:"plus.magnifyingglass")}.buttonStyle(.plain).help("Zoom in")
+                        Button{model.adjust(zoom:5)}label:{Image(systemName:"minus.magnifyingglass")}.buttonStyle(.plain).help("Zoom out")
+                    }.padding(7).padding(.horizontal,5).background(.ultraThickMaterial,in:Capsule()).padding(.bottom,20)
+                }
+            }
+        }
+    }
+}
+struct Storage:View{
+    @ObservedObject var model:Library
+    @Environment(\.dismiss) var dismiss
+    var body:some View{
+        let items=model.storage["items"] as? [String:Object] ?? [:]
+        let budget=(model.storage["budget"] as? Int ?? 805306368)/1048576
+        VStack(alignment:.leading,spacing:16){
+            HStack{Text("Local storage").font(.title.bold());Spacer();Button("Done"){dismiss()}.keyboardShortcut(.defaultAction)}
+            Text("Recently visited destinations stay on this Mac. Pin a pack to keep it available when storage fills.").foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            HStack{Text("Working set limit");Spacer();Menu("\(budget) MiB"){ForEach([64,192,384,768,1536],id:\.self){v in Button("\(v) MiB"){model.manage("budget",["--mib",String(v)])}}}}
+            Divider()
+            ForEach(model.entries){item in
+                let local=items[item.id]
+                HStack{VStack(alignment:.leading){Text(item.title);Text(local==nil ? "In pack archive":"Available locally").font(.caption).foregroundStyle(.secondary)}
+                    Spacer();Text(ByteCountFormatter.string(fromByteCount:Int64(item.bytes),countStyle:.file)).foregroundStyle(.secondary)
+                    if let local=local{Button{model.manage("pin",["--pack",item.id])} label:{Image(systemName: local["pinned"] as? Bool == true ? "pin.fill":"pin")}.help("Toggle pin")}
+                    Button{model.export(item)}label:{Image(systemName:"square.and.arrow.up")}.help("Export pack")
+                }
+            }
+        }.padding(26).frame(width:480)
+    }
+}
+@main struct ViewerApp:App{
+    init() { umask(0o077) }
+    @StateObject var model=Library()
+    @State var storage=false
+    var body:some Scene{
+        WindowGroup("Finalverse Viewer X"){
+            Group{
+                if let d=model.active {Journey(model:model,item:d)} else {Home(model:model,storage:$storage)}
+            }.preferredColorScheme(.dark).frame(minWidth:690,minHeight:470)
+            .sheet(isPresented:$storage){Storage(model:model).preferredColorScheme(.dark)}
+            .alert("Finalverse Viewer",isPresented:Binding(get:{model.message != nil},set:{if !$0 {model.message=nil}})){Button("OK"){model.message=nil}} message:{Text(model.message ?? "")}
+            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in model.close()}
+            .onAppear {
+                NSApp.activate(ignoringOtherApps:true)
+                let a=CommandLine.arguments
+                if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}
+            }
+        }.defaultSize(width:1120,height:780).commands{
+            CommandGroup(replacing:.newItem){}
+            CommandMenu("Reality"){
+                Button("Reality library"){model.close()}.keyboardShortcut("l",modifiers:.command)
+                Button("Import pack…"){model.loadFile()}.keyboardShortcut("o",modifiers:.command)
+                Button("Manage storage…"){storage=true;model.manage("status")}
+            }
+        }
+    }
+}
