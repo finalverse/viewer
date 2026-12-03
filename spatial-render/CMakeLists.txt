@@ -45,6 +45,7 @@ install(TARGETS finalverse-spatial-render)
 add_executable(frame_transport_test test_frame_transport.cpp)
 target_compile_options(frame_transport_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME frame_transport COMMAND frame_transport_test)
+set_tests_properties(frame_transport PROPERTIES TIMEOUT 30)
 add_executable(fvft-probe fvft_probe.cpp)
 target_compile_options(fvft-probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
 # Ω-XX visual quality gates: read-only capture of the published frame.

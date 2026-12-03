@@ -39,3 +39,22 @@ The portable layout test passed 30 panel combinations spanning 900×600, 1024×7
 A native `layoutcheck` script command inspects actual rendered control hit rectangles for workspace navigation, renderer/quality selection, analysis controls and representation selection. It logs a JSON `LAYOUT` record and writes `experience-layout.json` into the current frame directory. An empty `violations` array means that these controls are within the current window and do not intersect each other. It deliberately does not claim coverage of every legacy scene/popup overlay. The integration agent owns native captures, window sizes, recordings, performance and visual acceptance.
 
 The build emits existing deployment-target warnings: several native dylibs were built for macOS 27.2 while the executable targets macOS 12, and several dependency objects target macOS 15.5. No older macOS compatibility claim is made. The build receipt includes source/resource hashes, executable hash, compiler/link arguments and its dependency-reuse limitation.
+
+## Audited Storm adapter
+
+The Ω-XXX adapter lock pins Storm `fa807df78f87a072e25894dd66f99f761645fd44`, including the deterministic pending scheduler and its test. Configure still checks every listed source digest and every original OGRE archive digest; no validation was disabled. Build from the evidence host with:
+
+```sh
+cmake -S spatial-render -B ~/Finalverse/dev/omega-xxx-20261203/spatial-render-build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DSTORM_SOURCE_ROOT="$HOME/Finalverse/dev/worktrees/storm-omega-xxx" \
+  -DSTORM_OGRE_BUILD_DIR="$HOME/Finalverse/dev/omega-xxii-20261126/ogre-build" \
+  -DFINALVERSE_CORE_INCLUDE="$HOME/Finalverse/dev/worktrees/core-omega-xxx/spatial/include" \
+  -DCMAKE_PREFIX_PATH="$HOME/Finalverse/dev/omega-xxiii-20261129/fwd-prefix;/opt/homebrew"
+cmake --build ~/Finalverse/dev/omega-xxx-20261203/spatial-render-build -j 6
+ctest --test-dir ~/Finalverse/dev/omega-xxx-20261203/spatial-render-build --output-on-failure
+```
+
+`planet-status.json` adds `pending` (the same queued/decoding/ready tile count as `loading`), `peak_pending`, `max_pending`, `cancelled`, `predicted_requests`, `missing`, `loads`, `gpu_mesh_bytes`, `gpu_texture_bytes`, `gpu_payload_bytes`, `peak_gpu_payload_bytes`, `gpu_payload_budget_bytes`, `budget_deferred`, `max_resident`, `last_upload_ms`, `max_upload_ms` and `select_ms`. Existing keys and schema remain compatible. `missing` counts wanted refinement tiles and is not a measurement of visible holes. GPU payload counts mesh/index and mipmapped texture data; it excludes driver allocations and unrelated renderer resources. It is not process RSS, decoded CPU memory or an entire-device VRAM measurement. Budget deferrals report admissions postponed by the configured residency/payload bounds; cancellation counts obsolete jobs removed before decoding.
+
+The integration build passed. Six of seven CPU tests passed (Genesis, LOD, splats, streaming scheduler, geodesy, and FWD rejection/geometry). Frame transport could not initialize because this agent sandbox denied `shm_open`; this is an environment-blocked verification, not a transport pass. Its inherited readiness pipe retained both ends, causing a failed producer to hang the parent. The test now closes unused ends, checks EOF, cleans up and fails promptly; CTest additionally imposes a 30-second timeout. The transport conformance assertions remain unchanged. Evidence: `spatial-render-tests-bounded.log` in the milestone evidence directory.

@@ -23,14 +23,17 @@ int main()
     int ready[2];
     if (pipe(ready)) return 2;
     pid_t child = fork();
+    if (child < 0) { close(ready[0]); close(ready[1]); rmdir(dir); return 2; }
     if (child == 0)
     {
+        close(ready[0]);
         fvft::Producer p;
         std::string e;
         if (!p.create(W, H, e)) { std::fprintf(stderr, "%s\n", e.c_str()); _exit(3); }
         { std::ofstream(disc) << p.name() << "\n" << p.nonce_hex() << "\n"; }
         char b = 1;
         (void)!write(ready[1], &b, 1);
+        close(ready[1]);
         usleep(100000);
         for (uint32_t i = 1; i <= N; i++)
         {
@@ -46,8 +49,19 @@ int main()
         p.close();
         _exit(0);
     }
+    close(ready[1]);
     char b;
-    (void)!read(ready[0], &b, 1);
+    const auto readyBytes = read(ready[0], &b, 1);
+    close(ready[0]);
+    if (readyBytes != 1)
+    {
+        int status = 0;
+        waitpid(child, &status, 0);
+        std::fprintf(stderr, "FAIL producer could not initialize shared-memory transport\n");
+        std::remove(disc.c_str());
+        rmdir(dir);
+        return 1;
+    }
     std::string name, nonce;
     { std::ifstream f(disc); f >> name >> nonce; }
 
