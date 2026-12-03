@@ -1763,6 +1763,10 @@ int main(int argc, char **argv) {
                << ",\"gpu_payload_budget_bytes\":" << planet->config().gpu_payload_budget << ",\"budget_deferred\":" << ps.budget_deferred
                << ",\"max_resident\":" << planet->config().max_resident << ",\"last_upload_ms\":" << ps.last_upload_ms << ",\"max_upload_ms\":" << ps.max_upload_ms
                << ",\"select_ms\":" << ps.select_ms
+               << ",\"cpu_reserved_bytes\":" << ps.cpu_reserved_bytes << ",\"peak_cpu_reserved_bytes\":" << ps.peak_cpu_reserved_bytes
+               << ",\"cpu_payload_budget_bytes\":" << planet->config().cpu_payload_budget << ",\"cpu_pending_limit\":" << ps.cpu_pending_limit
+               << ",\"tile_metadata\":" << ps.tile_metadata << ",\"peak_tile_metadata\":" << ps.peak_tile_metadata
+               << ",\"max_tile_metadata\":" << planet->config().max_tile_metadata << ",\"metadata_pruned\":" << ps.metadata_pruned
                << ",\"flight\":" << (flight.on ? "true" : "false") << ",\"fps\":" << fps << ",\"frame_ms_p95\":" << p95
                << ",\"attribution\":" << attributionJson.GetString() << "}";
             try { save(out / "planet-status.json", pj.str()); } catch (const std::exception &) {}

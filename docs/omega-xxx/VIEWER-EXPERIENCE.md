@@ -14,7 +14,7 @@ The original defects had concrete causes: fixed overlay height and line spacing;
 
 ## Localization and design boundaries
 
-`app_settings/finalverse_strings.json` externalizes 80 paired English and Simplified Chinese strings. The runtime selects `zh-Hans` for `FINALVERSE_LANG=zh` or `zh-Hans`, otherwise English, with per-key English fallback. Packaging includes this file explicitly. Existing scene provenance names and numerical evidence retain their original source language. Workspace labels, analysis controls, representation selectors and connection labels use the catalog. Numerous inherited creation/help/tool dialogs still contain English source strings; full application localization is PARTIAL.
+`app_settings/finalverse_strings.json` externalizes 84 paired English and Simplified Chinese strings. The runtime selects `zh-Hans` for `FINALVERSE_LANG=zh` or `zh-Hans`, otherwise English, with per-key English fallback. Packaging includes this file explicitly. Existing scene provenance names and numerical evidence retain their original source language. Workspace labels, analysis controls, representation selectors and connection labels use the catalog. Numerous inherited creation/help/tool dialogs still contain English source strings; full application localization is PARTIAL.
 
 The shell retains shared semantic `Tokens` for neutral surfaces, ink, accent, warning, derived/authentic classifications and keyboard focus. The new panel uses these tokens. Light appearance, all five independently developed workspaces, a full analysis chart/export workbench, full UAX text shaping and application-wide measured layout remain open. Human aesthetic acceptance has not been claimed.
 
@@ -42,7 +42,7 @@ The build emits existing deployment-target warnings: several native dylibs were 
 
 ## Audited Storm adapter
 
-The Ω-XXX adapter lock pins Storm `fa807df78f87a072e25894dd66f99f761645fd44`, including the deterministic pending scheduler and its test. Configure still checks every listed source digest and every original OGRE archive digest; no validation was disabled. Build from the evidence host with:
+The Ω-XXX adapter lock pins Storm `d5a8822ce3bc086d06786f0bd78aa0de75b5fb3f`, including the deterministic pending scheduler and its test. Configure still checks every listed source digest and every original OGRE archive digest; no validation was disabled. Build from the evidence host with:
 
 ```sh
 cmake -S spatial-render -B ~/Finalverse/dev/omega-xxx-20261203/spatial-render-build -G Ninja \
@@ -60,3 +60,9 @@ ctest --test-dir ~/Finalverse/dev/omega-xxx-20261203/spatial-render-build --outp
 The integration build passed. Six of seven CPU tests passed (Genesis, LOD, splats, streaming scheduler, geodesy, and FWD rejection/geometry). Frame transport could not initialize because this agent sandbox denied `shm_open`; this is an environment-blocked verification, not a transport pass. Its inherited readiness pipe retained both ends, causing a failed producer to hang the parent. The test now closes unused ends, checks EOF, cleans up and fails promptly; CTest additionally imposes a 30-second timeout. The transport conformance assertions remain unchanged. Evidence: `spatial-render-tests-bounded.log` in the milestone evidence directory.
 
 Planetary attribution now comes from the reality scene's optional `planet.attribution` string (1–2048 UTF-8 bytes). If absent it states `See scene source manifest; source attribution unverified`. The adapter no longer asserts HLS/Copernicus use for every tile store. RapidJSON serializes the value with an explicit byte length, escaping quotes, backslashes and control characters before it enters the status JSON. The scene author must supply attribution matching the actual pinned raster sources; this display text alone does not verify licensing or provenance.
+
+Scene classification follows declared evidence: scalar-field metadata or a simulated representation produces a simulated label; a captured splat/point representation must explicitly declare capture; substitute captures remain marked as nonlocal evidence; a geographic base with evidence produces mapped footprints with illustrative surfaces. An unknown splat does not establish capture. Scene registration descriptions beyond the existing registered/approximate/unregistered tokens are retained as bounded declared text (160 text clusters), not silently converted into a stronger claim. Seven CPU classification cases cover these distinctions.
+
+CPU streaming telemetry adds `cpu_reserved_bytes`, `peak_cpu_reserved_bytes`, `cpu_payload_budget_bytes`, `cpu_pending_limit`, `tile_metadata`, `peak_tile_metadata`, `max_tile_metadata` and `metadata_pruned`. CPU reservations conservatively cover encoded/decoded tile payload and scratch buffers plus configured resident height fields. These are admission-accounting bounds, not sampled process RSS or whole-application memory measurements. Metadata counts refer to terrain tile records, with a separate configured ceiling and pruning counter.
+
+Final resource integration verification uses Storm `d5a8822ce3bc086d06786f0bd78aa0de75b5fb3f`: all eight CPU suites pass, including predecode image limits and a real terrain/worker lifecycle exercised with a counting renderer. Frame transport remains environment-blocked by sandbox `shm_open`. This supersedes the earlier six-suite run; see `spatial-render-resource-tests.log`. The lifecycle test is CPU evidence, not native GPU or visual acceptance.

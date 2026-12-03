@@ -3,7 +3,7 @@
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "8a33bd00b236cb54a488e4019536e9d0410ee744",
   "api": "Storm native scene contexts, photographic and engineering representations, bounded planetary residency and deterministic pending scheduling (Ω-XXX candidate)",
-  "frozen_source_commit": "fa807df78f87a072e25894dd66f99f761645fd44",
+  "frozen_source_commit": "d5a8822ce3bc086d06786f0bd78aa0de75b5fb3f",
   "source_status": "Local Ω-XXX candidate; audited source, pending native visual acceptance; not an accepted release",
   "files": [
     {
@@ -32,7 +32,7 @@
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "f31a7120d72631fb55e6cbec82465eeeff6160b8771db22c227becc4afe29a25"
+      "sha256": "a94ccf288af91fec7d306a0bf8cc23ff357ea0ee8278f8f3116c2a62cd51ecb9"
     },
     {
       "path": "world-definition/fwd.lock.json",
@@ -88,11 +88,11 @@
     },
     {
       "path": "world-definition/image.cpp",
-      "sha256": "0872e929eb3e7d530324edee6aa51acad9cadf7f772ed3e1b3847cc39df82f89"
+      "sha256": "3f129f149094f1a586b59eb462c4304d70d56582805ea1b8d4d672eedf4b0225"
     },
     {
       "path": "world-definition/image.h",
-      "sha256": "0702c4647e87a51b8fe49ef78867ae8a7bcb0fcf4599893e9c4a99fcae72339c"
+      "sha256": "d51d0c8d0438404b430517f44c626eb29b412706f92aa261d6acb912c0eb1c21"
     },
     {
       "path": "examples/splat/splat_tool.cpp",
@@ -132,7 +132,7 @@
     },
     {
       "path": "examples/planet/planet_view.cpp",
-      "sha256": "c59b5010eeafd91a9e865e2535e5985111a6947d577c6b6604ee9f15af982d5d"
+      "sha256": "bad28061386ea22a35ca28782bf0ee204f81d435986d7fec9df5082d8daf9e7f"
     },
     {
       "path": "include/storm/planet/geodesy.h",
@@ -140,7 +140,7 @@
     },
     {
       "path": "include/storm/planet/terrain.h",
-      "sha256": "af7830fbe09d4421ae8f39bca199fd2215d52de975596c5278c9ccc8899213a7"
+      "sha256": "f82afc13f77990d62da460a59e662a671190083b8531df884f23bbc57a06fb49"
     },
     {
       "path": "src/planet/geodesy.cpp",
@@ -148,15 +148,23 @@
     },
     {
       "path": "src/planet/terrain.cpp",
-      "sha256": "d836343bf14f06ccd3a0757fe6f1295b88366c821c98f97e7c9336cbb1eb1c1f"
+      "sha256": "134d295b2766ee87d09999d47e099044b37ac4e145a336766bd4cab9d1cebaf1"
     },
     {
       "path": "include/storm/planet/streaming.h",
-      "sha256": "785c64548a7109ed4cb6e8a84c116fabfc295bf102afd9b80145b5f6c18eb7a0"
+      "sha256": "757a63e4adcd955931a7e2189fd110f57ebfc639915fd1c82466a219d69cee5d"
     },
     {
       "path": "tests/planet/streaming_test.cpp",
-      "sha256": "288a0a7558db0ccb77a6bed667fbb88dc65c5c81a072b54d0b9f93918ce118f5"
+      "sha256": "be4952ce347109c18b2d717b7567ade54dfca7689678d8d0e6480e7491c7867a"
+    },
+    {
+      "path": "tests/planet/image_limit_test.cpp",
+      "sha256": "4428f0bcd35a55bfe5010b502674bf1437977773ff9dc45d7662ad8deaa3ec0c"
+    },
+    {
+      "path": "tests/planet/terrain_lifecycle_test.cpp",
+      "sha256": "2c29252ca74c6313c46c78787e33fdd21b0f5b723d162b483a0298d1e75485e1"
     }
   ],
   "ogre_archives": [
