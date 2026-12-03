@@ -2646,8 +2646,12 @@ struct Engine
             const auto* fieldMetadata = d.if_contains("scalar_field");
             const auto* geographicEvidence = d.if_contains("geographic_evidence");
             const auto* mappedBase = d.if_contains("base");
+            const bool mappedFootprint = geographicEvidence && geographicEvidence->is_object() &&
+                str(geographicEvidence->as_object(), "geometry_sha256").size() == 64 &&
+                std::find(declaredRepresentations.begin(), declaredRepresentations.end(),
+                          std::make_pair(std::string("mesh"), std::string("derived"))) != declaredRepresentations.end();
             r.classification = finalverse::reality::classify(fieldMetadata && fieldMetadata->is_object(),
-                geographicEvidence && geographicEvidence->is_object() && mappedBase && mappedBase->is_object(), declaredRepresentations);
+                geographicEvidence && geographicEvidence->is_object() && ((mappedBase && mappedBase->is_object()) || mappedFootprint), declaredRepresentations);
             const std::string registrationLabel = r.registration == "registered" ? L("registered") :
                 r.registration == "approximately-registered" ? L("approx") :
                 r.registration.empty() || r.registration == "unregistered" ? L("unregistered") : r.registration;
@@ -3582,6 +3586,7 @@ void LLFloaterFinalverseShell::draw()
     if (LLView* strip = gViewerWindow ? gViewerWindow->getRootView()->findChildView("status_bar_container", true) : nullptr; strip && strip->getVisible())
         strip->setVisible(false);
     if (getParent() && getRect() != getParent()->getLocalRect()) setShape(getParent()->getLocalRect());
+    static std::string dismissedAnalysis;
     const S32 W = getRect().getWidth(), H = getRect().getHeight();
     const double t = m->now();
     m->perfDraws++;
@@ -4479,7 +4484,6 @@ void LLFloaterFinalverseShell::draw()
         static double finishedAt = 0;
         const bool terminal = ai.stage == "done" || ai.stage == "refused" || ai.stage == "cancelled";
         if (terminal && finishedId != ai.id + ai.stage) { finishedId = ai.id + ai.stage; finishedAt = t; }
-        static std::string dismissedAnalysis;
         const bool analysisResult = hasAnalysisResult(ai);
         const bool thermalResult = ai.operation == "InspectThermalResult";
         // Evidence remains available until dismissed; reading a paginated report has no time limit.
@@ -4809,6 +4813,7 @@ void LLFloaterFinalverseShell::draw()
         const auto& R = v->reality;
         static const char* modes[] = { "auto", "photographic", "procedural", "engineering", "evidence" };
         const LLColor4 modeCol[] = { T.accent, T.authentic, T.violet, T.derived, T.demo };
+        const bool readingAnalysis = hasAnalysisResult(v->ai) && dismissedAnalysis != v->ai.id;
         const bool earthView = R.planet && !R.contentShown;   // Ω-XXVII: above the district, the planet is the representation
         // scene card (top-left, under the wordmark)
         {
@@ -4831,8 +4836,7 @@ void LLFloaterFinalverseShell::draw()
                 chips = ll.str() + "  ·  " + km(std::max(R.aboveM, 0.0)) + " " + L("earth.above") + (R.flying ? "  ·  " + L("earth.flying") : "");
             }
             const S32 l = 24, t = H - 132;
-            const bool analysisActive = hasAnalysisResult(v->ai);
-            const S32 available = analysisActive ? std::max(200, W - 560) : W - 220;
+            const S32 available = readingAnalysis ? std::max(200, W - 560) : W - 220;
             const S32 w = std::min(available, std::max({ width(title, 1, true), width(chips, 0), width(head, 0, true) }) + 40);
             panel(l, t, l + w, t - 78, 14.f, true);
             dot((F32)l + 20, (F32)t - 18, 3.5f, headCol);
@@ -4874,7 +4878,7 @@ void LLFloaterFinalverseShell::draw()
             int cur = 4;
             for (int i = 0; i < 5; ++i) if (la >= std::log10(stopH[i]) - .5) { cur = i; break; }
             const S32 rx = W - 40, top = H / 2 + 120, step = 60;
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; !readingAnalysis && i < 5; ++i)
             {
                 const S32 y = top - i * step;
                 if (i < 4) gl_rect_2d(rx - 1, y - 6, rx + 1, y - step + 6, alpha(T.ink3, .35f), true);
@@ -4886,7 +4890,10 @@ void LLFloaterFinalverseShell::draw()
                 m->hit(LLRect(rx - 150, y + 14, rx + 14, y - 14), [eng, i] { eng->post([eng, i] { eng->realityScaleStop(i); }); }, id);
             }
             if (!R.attribution.empty())
-                wrapped(R.attribution, 24, 128, W - 48, T.ink2, 0, 2);
+            {
+                if (earthView) wrapped(R.attribution, 24, 128, W - 48, T.ink2, 0, 2);
+                else wrapped(R.attribution, 28, H - 286, std::min(360, W / 3), T.ink2, 0, 6);
+            }
         }
         // representation dock (bottom centre): the world stays the canvas
         if (!earthView)
