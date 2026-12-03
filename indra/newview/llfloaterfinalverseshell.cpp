@@ -4877,7 +4877,8 @@ void LLFloaterFinalverseShell::draw()
                 if (m->focused(id)) focusRing(LLRect(rx - 150, y + 12, rx + 12, y - 12), 10);
                 m->hit(LLRect(rx - 150, y + 14, rx + 14, y - 14), [eng, i] { eng->post([eng, i] { eng->realityScaleStop(i); }); }, id);
             }
-            if (!R.attribution.empty()) text(R.attribution, 24, 104, alpha(T.ink3, .8f), 0);
+            if (!R.attribution.empty())
+                wrapped(R.attribution, 24, 128, W - 48, T.ink2, 0, 2);
         }
         // representation dock (bottom centre): the world stays the canvas
         if (!earthView)
@@ -4904,7 +4905,7 @@ void LLFloaterFinalverseShell::draw()
             text(clip(cap, W - 48, 0), W / 2, y1 - 28, T.ink2, 0, false, LLFontGL::HCENTER);
         }
         // walking hint
-        if (!R.walkNote.empty())
+        if (!earthView && !R.walkNote.empty())
         {
             text(R.walkNote, W / 2, 106, R.walkNote == L("blocked") ? T.warn : T.ink3, 0, false, LLFontGL::HCENTER);
         }
