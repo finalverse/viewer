@@ -104,10 +104,11 @@ struct RealityBase {
 
 // Ω-XXVII Living Earth: the reality scene's anchor on a planetary terrain (Storm Planetary tile store). The base
 // district and the captures are presented in the anchor's ENU render frame, seated on the terrain; above
-// show_below_m they give way to the measured imagery of the place.
+// show_below_m they give way to the source raster for the place.
 struct RealityPlanet {
   bool present = false;
   std::string store, imageryLayer = "imagery";
+  std::string attribution = "See scene source manifest; source attribution unverified";
   double lon = 0, lat = 0, showBelow = 2500.0, ssePx = 3.0, sunElevation = 38, sunAzimuth = 150;
   std::array<double, 4> site{-700, -1100, 1105, 700};
 };
@@ -252,6 +253,12 @@ class RealityScene {
       this->planet.present = true;
       this->planet.store = str(pl, "store");
       this->planet.imageryLayer = str(pl, "imagery_layer", "imagery");
+      if (pl.HasMember("attribution")) {
+        const auto &attribution = pl["attribution"];
+        need(attribution.IsString() && attribution.GetStringLength() > 0 && attribution.GetStringLength() <= 2048,
+             "planet attribution must be a nonempty string of at most 2048 UTF-8 bytes");
+        this->planet.attribution.assign(attribution.GetString(), attribution.GetStringLength());
+      }
       need(std::filesystem::path(this->planet.store).is_absolute(), "planet store must be absolute");
       need(this->planet.imageryLayer.find('/') == std::string::npos && this->planet.imageryLayer.find("..") == std::string::npos, "imagery layer name");
       this->planet.lon = pl["anchor"][0].GetDouble();

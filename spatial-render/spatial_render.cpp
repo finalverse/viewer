@@ -1747,6 +1747,9 @@ int main(int argc, char **argv) {
           if (planet) {
             const auto &ps = planet->stats();
             const auto g = storm::planet::ecef_to_geodetic(planet->frame().from_render({shownEye[0], shownEye[1], shownEye[2]}));
+            rapidjson::StringBuffer attributionJson;
+            Writer attributionWriter(attributionJson);
+            attributionWriter.String(reality.planet.attribution.data(), static_cast<rapidjson::SizeType>(reality.planet.attribution.size()));
             std::ostringstream pj;
             pj.precision(10);
             pj << "{\"schema\":\"finalverse.planet-status/1\",\"lon\":" << g.lon_deg << ",\"lat\":" << g.lat_deg << ",\"altitude_m\":" << planetFrame.altitude_m
@@ -1761,7 +1764,7 @@ int main(int argc, char **argv) {
                << ",\"max_resident\":" << planet->config().max_resident << ",\"last_upload_ms\":" << ps.last_upload_ms << ",\"max_upload_ms\":" << ps.max_upload_ms
                << ",\"select_ms\":" << ps.select_ms
                << ",\"flight\":" << (flight.on ? "true" : "false") << ",\"fps\":" << fps << ",\"frame_ms_p95\":" << p95
-               << ",\"attribution\":\"Imagery: NASA GIBS (Blue Marble NG; HLS S30, contains modified Copernicus Sentinel data). Terrain: Terrain Tiles on AWS (SRTM, GMTED2010, ETOPO1)\"}";
+               << ",\"attribution\":" << attributionJson.GetString() << "}";
             try { save(out / "planet-status.json", pj.str()); } catch (const std::exception &) {}
           }
         }
