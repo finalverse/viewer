@@ -404,6 +404,13 @@ struct AiCard
     std::vector<std::string> actions;
     std::vector<std::pair<std::string, std::string>> offers;
 };
+bool hasAnalysisResult(const AiCard& card)
+{
+    return card.stage == "done" && !card.answer.empty() &&
+           (card.operation == "InspectThermalResult" || card.operation == "InspectMappedFootprint" ||
+            card.operation == "InspectBuildingMassing" || card.operation == "PreviewPlantedRoof");
+}
+
 struct Model
 {
     // Ω-XXVI photographic reality context (finalverse.reality-scene/1 through Storm's native splat pass)
@@ -4472,14 +4479,15 @@ void LLFloaterFinalverseShell::draw()
         static double finishedAt = 0;
         const bool terminal = ai.stage == "done" || ai.stage == "refused" || ai.stage == "cancelled";
         if (terminal && finishedId != ai.id + ai.stage) { finishedId = ai.id + ai.stage; finishedAt = t; }
-        static std::string dismissedThermal;
-        const bool thermalResult = ai.stage == "done" && ai.operation == "InspectThermalResult" && !ai.answer.empty();
+        static std::string dismissedAnalysis;
+        const bool analysisResult = hasAnalysisResult(ai);
+        const bool thermalResult = ai.operation == "InspectThermalResult";
         // Evidence remains available until dismissed; reading a paginated report has no time limit.
-        const bool expired = thermalResult ? dismissedThermal == ai.id : terminal && t - finishedAt > (ai.answer.empty() ? 20.0 : 60.0);
+        const bool expired = analysisResult ? dismissedAnalysis == ai.id : terminal && t - finishedAt > (ai.answer.empty() ? 20.0 : 60.0);
         // Ω-XXVII: a navigation answer steps aside after a moment — the world it flies through is the result.
         // It folds into a one-line chip above the ask bar (click to expand again).
         static std::string expandedNav;
-        const bool navOp = ai.v2 && ai.operation == "NavigateGeographic";
+        const bool navOp = ai.v2 && (ai.operation == "NavigateGeographic" || ai.operation == "NavigateRegisteredPlace");
         const bool compactNav = navOp && terminal && t - finishedAt > 3.5 && expandedNav != ai.id;
         if (compactNav && !expired && !ai.answer.empty())
         {
@@ -4490,7 +4498,7 @@ void LLFloaterFinalverseShell::draw()
             if (m->focused("ai-chip")) focusRing(LLRect(pl, pt, pl + pw, pb), 16);
             m->hit(LLRect(pl, pt, pl + pw, pb), [id = ai.id] { expandedNav = id; }, "ai-chip");
         }
-        else if (!expired && thermalResult)
+        else if (!expired && analysisResult)
         {
             const auto layout = finalverse::shell::analysisLayout(W, H, lineHeight(1));
             const S32 left = layout.left, right = layout.right, top = layout.top, bottom = layout.bottom;
@@ -4518,12 +4526,12 @@ void LLFloaterFinalverseShell::draw()
             const size_t perPage = layout.linesPerPage(), pages = std::max<size_t>(1, (content.size() + perPage - 1) / perPage);
             page = std::min(page, pages - 1);
             panel(left, top, right, bottom, 14.f, true);
-            text(clip(L("thermal.result"), inner - 92, 1, true), left + 20, top - 30, T.ink, 1, true);
-            text(clip(L("thermal.summary"), inner, 0, true), left + 20, top - 52, T.derived, 0, true);
+            text(clip(L(thermalResult ? "thermal.result" : "building.result"), inner - 92, 1, true), left + 20, top - 30, T.ink, 1, true);
+            text(clip(L(thermalResult ? "thermal.summary" : "building.summary"), inner, 0, true), left + 20, top - 52, T.derived, 0, true);
             LLRect close(right - 100, top - 6, right - 8, top - 42);
             text(L("thermal.close"), close.getCenterX(), top - 30, T.ink2, 0, true, LLFontGL::HCENTER);
             if (m->focused("thermal-close")) focusRing(close);
-            m->hit(close, [id = ai.id] { dismissedThermal = id; }, "thermal-close");
+            m->hit(close, [id = ai.id] { dismissedAnalysis = id; }, "thermal-close");
             S32 y = layout.firstBaseline();
             for (size_t i = page * perPage; i < std::min(content.size(), (page + 1) * perPage); ++i, y -= lh)
                 text(clip(content[i].value, inner, 1, content[i].bold), left + 20, y, content[i].colour, 1, content[i].bold);
@@ -4823,7 +4831,7 @@ void LLFloaterFinalverseShell::draw()
                 chips = ll.str() + "  ·  " + km(std::max(R.aboveM, 0.0)) + " " + L("earth.above") + (R.flying ? "  ·  " + L("earth.flying") : "");
             }
             const S32 l = 24, t = H - 132;
-            const bool analysisActive = v->ai.stage == "done" && v->ai.operation == "InspectThermalResult" && !v->ai.answer.empty();
+            const bool analysisActive = hasAnalysisResult(v->ai);
             const S32 available = analysisActive ? std::max(200, W - 560) : W - 220;
             const S32 w = std::min(available, std::max({ width(title, 1, true), width(chips, 0), width(head, 0, true) }) + 40);
             panel(l, t, l + w, t - 78, 14.f, true);
