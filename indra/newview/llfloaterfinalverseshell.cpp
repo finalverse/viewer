@@ -4487,7 +4487,7 @@ void LLFloaterFinalverseShell::draw()
         // Ω-XXVII: a navigation answer steps aside after a moment — the world it flies through is the result.
         // It folds into a one-line chip above the ask bar (click to expand again).
         static std::string expandedNav;
-        const bool navOp = ai.v2 && (ai.operation == "NavigateGeographic" || ai.operation == "NavigateRegisteredPlace");
+        const bool navOp = ai.v2 && (ai.operation == "NavigateGeographic" || ai.operation == "FlyToMappedPlace");
         const bool compactNav = navOp && terminal && t - finishedAt > 3.5 && expandedNav != ai.id;
         if (compactNav && !expired && !ai.answer.empty())
         {
