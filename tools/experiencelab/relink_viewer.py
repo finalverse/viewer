@@ -60,6 +60,7 @@ def main():
         'layout_sha256': digest(source / 'indra/newview/llfinalverseshelllayout.h'),
         'classification_sha256': digest(source / 'indra/newview/llfinalverserealityclassification.h'),
         'strings_sha256': digest(strings),
+        'history_session_sha256': digest(source / 'indra/newview/llfinalversehistorysession.h'),
         'commands': commands,
         'limitation': 'Reuses existing objects and dependency dylibs; not a clean build or signed release.',
     }

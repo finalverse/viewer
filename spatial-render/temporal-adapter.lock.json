@@ -1,0 +1,34 @@
+{
+  "schema": "finalverse.temporal-viewer-adapter-lock/1",
+  "source_commit": "461cbf53310bff5c3706d1418b96ae9b7f173d7c",
+  "files": [
+    {
+      "path": "spatial/temporal/include/finalverse/temporal.h",
+      "sha256": "7e38c66c394515e98632c05f7ac2560f20a4ece2e42283322b56ddf3aff73998"
+    },
+    {
+      "path": "spatial/temporal/src/temporal.cpp",
+      "sha256": "189285909cddbe91fab3ab6253a7cbfedf61e6bcd6debd9b7b73474585b759a4"
+    },
+    {
+      "path": "spatial/temporal/src/main.cpp",
+      "sha256": "15abe63d38d083b4c8633e88e2c87a02a76bbca194f18af1bfd32942a7139563"
+    },
+    {
+      "path": "spatial/temporal/CMakeLists.txt",
+      "sha256": "a7c170c88e310479b0b4445dd2968834178434040c7adaa539588b717083de23"
+    },
+    {
+      "path": "spatial/temporal/tests/c17.c",
+      "sha256": "8b710f9a001c73f2ac0e5175c523b9bb1e6858ffe9d7cbd97336e726334612f3"
+    },
+    {
+      "path": "spatial/temporal/tests/temporal.cpp",
+      "sha256": "ee03990ebee1d031269994c731bbc185875adb53ce0b3a1cbea5c443b262247a"
+    },
+    {
+      "path": "world-definition/third_party/nlohmann/json.hpp",
+      "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
+    }
+  ]
+}

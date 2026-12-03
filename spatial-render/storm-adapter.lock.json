@@ -2,9 +2,9 @@
   "schema": "finalverse.storm-viewer-adapter-lock/1",
   "repository": "https://github.com/finalverse/storm.git",
   "accepted_main": "8a33bd00b236cb54a488e4019536e9d0410ee744",
-  "api": "Storm native scene contexts, photographic and engineering representations, bounded planetary residency and deterministic pending scheduling (Ω-XXX candidate)",
-  "frozen_source_commit": "d5a8822ce3bc086d06786f0bd78aa0de75b5fb3f",
-  "source_status": "Local Ω-XXX candidate; audited source, pending native visual acceptance; not an accepted release",
+  "api": "Storm camera-driven remote terrain delivery, bounded residency and immutable representation selection (\u03a9-XXX.1 candidate)",
+  "frozen_source_commit": "144b01ac83e353d26318473b9584cacca5b3e221",
+  "source_status": "Local review candidate; native acceptance blocked; not an accepted release",
   "files": [
     {
       "path": "include/storm/render/renderer.h",
@@ -32,7 +32,7 @@
     },
     {
       "path": "world-definition/CMakeLists.txt",
-      "sha256": "a94ccf288af91fec7d306a0bf8cc23ff357ea0ee8278f8f3116c2a62cd51ecb9"
+      "sha256": "92c433f2fa909b7033f3a66d3fc6c5950a22a70764da3447b062cab59628c6c2"
     },
     {
       "path": "world-definition/fwd.lock.json",
@@ -132,7 +132,7 @@
     },
     {
       "path": "examples/planet/planet_view.cpp",
-      "sha256": "bad28061386ea22a35ca28782bf0ee204f81d435986d7fec9df5082d8daf9e7f"
+      "sha256": "b7a7e2268f43205936f3e73e14f3cb10b43f63b317c8020fc09f484128e90227"
     },
     {
       "path": "include/storm/planet/geodesy.h",
@@ -140,7 +140,7 @@
     },
     {
       "path": "include/storm/planet/terrain.h",
-      "sha256": "f82afc13f77990d62da460a59e662a671190083b8531df884f23bbc57a06fb49"
+      "sha256": "aad65d558f9d5b78744557fac1d0610de7cbc7556a7f0be9e43189c81bcb0496"
     },
     {
       "path": "src/planet/geodesy.cpp",
@@ -148,7 +148,7 @@
     },
     {
       "path": "src/planet/terrain.cpp",
-      "sha256": "134d295b2766ee87d09999d47e099044b37ac4e145a336766bd4cab9d1cebaf1"
+      "sha256": "013d01988a9f2e583029b3e9191deca004bf49516956ff7b5795ebce81e5ecf1"
     },
     {
       "path": "include/storm/planet/streaming.h",
@@ -164,7 +164,23 @@
     },
     {
       "path": "tests/planet/terrain_lifecycle_test.cpp",
-      "sha256": "2c29252ca74c6313c46c78787e33fdd21b0f5b723d162b483a0298d1e75485e1"
+      "sha256": "efd8193ce9142da83f36aafc151e7858bdbf815e8f35ae04dc250261681ccb28"
+    },
+    {
+      "path": "include/storm/planet/remote.h",
+      "sha256": "6cd8d5ccc91443911630eaaa58b75ab9eec68ac6c8e9cce43a4aba52f83a4b66"
+    },
+    {
+      "path": "src/planet/remote.cpp",
+      "sha256": "2111e99bda153b4eedecc49175f55ec98a6172dd2a06adb4816b693740f53933"
+    },
+    {
+      "path": "tests/planet/remote_delivery_test.cpp",
+      "sha256": "d871a44a81b2aee6701b35076305217e2efbbff69e6af11d7a7a0e7d9e17462e"
+    },
+    {
+      "path": "tests/planet/test_remote_delivery.py",
+      "sha256": "81bd139d97616c3415b83a2151af0aa0bac01c60aca901f12534bf22e509a4dc"
     }
   ],
   "ogre_archives": [

@@ -84,7 +84,18 @@
     "scene.simulated": "SIMULATED REFERENCE",
     "scene.substitute": "SUBSTITUTE CAPTURE · NOT LOCAL EVIDENCE",
     "scene.mapped": "MAPPED FOOTPRINTS · ILLUSTRATIVE SURFACES",
-    "scene.unverified": "EVIDENCE UNVERIFIED"
+    "scene.unverified": "EVIDENCE UNVERIFIED",
+    "history.title": "WorldLine",
+    "history.verifying": "Verifying revision",
+    "history.pinned": "Pinned",
+    "history.current": "Current",
+    "history.unavailable": "Historical representation unavailable",
+    "history.next": "Next revision",
+    "earth.loading": "Loading terrain",
+    "earth.cached": "Cached view · some detail unavailable",
+    "earth.invalid.destination": "Enter longitude, latitude and ellipsoid height in metres",
+    "earth.required": "Open a planetary scene first",
+    "history.save.failed": "Could not save the pinned revision"
   },
   "zh-Hans": {
     "auto": "自动",
@@ -170,6 +181,17 @@
     "scene.simulated": "模拟参考",
     "scene.substitute": "替代采集 · 非本地证据",
     "scene.mapped": "地图轮廓 · 示意表面",
-    "scene.unverified": "证据未验证"
+    "scene.unverified": "证据未验证",
+    "history.title": "世界线",
+    "history.verifying": "正在验证修订",
+    "history.pinned": "已固定",
+    "history.current": "当前",
+    "history.unavailable": "历史表示不可用",
+    "history.next": "下一修订",
+    "earth.loading": "正在加载地形",
+    "earth.cached": "缓存视图 · 部分细节不可用",
+    "earth.invalid.destination": "请输入经度、纬度和椭球高度（米）",
+    "earth.required": "请先打开行星场景",
+    "history.save.failed": "无法保存固定修订"
   }
 }

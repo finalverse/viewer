@@ -23,6 +23,7 @@
 #include "lldir.h"
 #include "llfinalverseshelllayout.h"
 #include "llfinalverserealityclassification.h"
+#include "llfinalversehistorysession.h"
 #include "llfontgl.h"
 #include "llimage.h"
 #include "llimagejpeg.h"
@@ -433,7 +434,10 @@ struct Model
         double lon = 0, lat = 0, aboveM = 0, planetFps = 0;
         int revision = 0;                // Ω-XXVII: bumped when the scene description was recompiled (semantic decisions)
         double flightS = 0;              // one-shot: the next pose write asks the renderer for a flight of this length
-        std::string planetLabel, attribution;
+        std::string planetLabel, attribution, historyRevision, historyStatus, historyCatalogPin, streamStatus;
+        std::vector<std::string> historyRevisions;
+        bool geodetic = false;
+        double destination[3]{};
         uint32_t planetDeepest = 0, planetResident = 0;
     } reality;
     // Ω-XXII street level (GeoGenesis districts): walking, picked building evidence, nearby refinement
@@ -2518,11 +2522,23 @@ struct Engine
     Clock::time_point journeyNext{};
     Clock::time_point realityLastStatus{};
     std::string realityDefault = std::getenv("FINALVERSE_REALITY_SCENE") ? std::getenv("FINALVERSE_REALITY_SCENE") : "";
+    fs::path historySessionPath() const
+    {
+        const char* configured = std::getenv("FINALVERSE_HISTORY_SESSION");
+        return configured && fs::path(configured).is_absolute() ? fs::path(configured) : fs::path(frames) / "history-session.json";
+    }
     void writeReality(bool withPick = false, double nx = 0, double ny = 0)
     {
         if (!privateDir(frames)) { toast("Storm renderer directory unavailable"); return; }
         auto& r = model.reality;
         bj::object rp{ { "scene", r.scene }, { "mode", r.mode }, { "eye", bj::array{ r.eye[0], r.eye[1], r.eye[2] } }, { "yaw", r.yaw }, { "pitch", r.pitch }, { "fov_deg", r.fov } };
+        if (!r.historyRevision.empty()) {
+            rp["worldline_revision"] = r.historyRevision;
+            bj::object session{{"schema", "finalverse.viewer-history-session/1"}, {"scene", r.scene},
+                {"catalog_sha256", r.historyCatalogPin}, {"revision", r.historyRevision}};
+            if (!finalverse::history::write(historySessionPath(), bj::serialize(session))) { toast(L("history.save.failed")); return; }
+        }
+        if (r.geodetic) rp["geodetic"] = bj::array{r.destination[0], r.destination[1], r.destination[2]};
         if (r.flightS > 0) { rp["flight_s"] = r.flightS; r.flightS = 0; }
         if (r.revision > 0) rp["revision"] = r.revision;
         if (withPick) rp["pick"] = bj::object{ { "ndc", bj::array{ nx, ny } }, { "sequence", ++realityPickSeq } };
@@ -2562,6 +2578,29 @@ struct Engine
             {
                 r.planet = true;
                 r.planetLabel = str(pl->as_object(), "label", r.title);
+                if (auto* h = pl->as_object().if_contains("history"); h && h->is_object()) {
+                    r.historyRevision = str(h->as_object(), "revision");
+                    r.historyCatalogPin = str(h->as_object(), "catalog_sha256");
+                    const auto savedHistory = finalverse::history::read(historySessionPath());
+                    if (!savedHistory.empty()) {
+                        auto previous = bj::parse(savedHistory).as_object();
+                        const auto revision = str(previous, "revision");
+                        if (str(previous, "schema") != "finalverse.viewer-history-session/1" || revision.empty() ||
+                            revision.size() > 256 || revision.find('\0') != std::string::npos)
+                            throw std::runtime_error("Invalid pinned history session; recovery requires owner inspection");
+                        if (str(previous, "scene") == r.scene) {
+                            if (str(previous, "catalog_sha256") != r.historyCatalogPin)
+                                throw std::runtime_error("Historical catalog changed; refusing silent revision substitution");
+                            r.historyRevision = revision;
+                        }
+                    }
+                    r.historyStatus = "verifying";
+                    if (auto* rs = h->as_object().if_contains("revisions"); rs && rs->is_array() && rs->as_array().size() <= 64)
+                        for (const auto& rev : rs->as_array())
+                            if (rev.is_string() && !rev.as_string().empty() && rev.as_string().size() <= 256)
+                                r.historyRevisions.emplace_back(rev.as_string().data(), rev.as_string().size());
+                    if (r.historyRevisions.empty() && !r.historyRevision.empty()) r.historyRevisions.push_back(r.historyRevision);
+                }
             }
             if (auto* st = d.if_contains("start"); st && st->is_object())
             {
@@ -2675,11 +2714,37 @@ struct Engine
         }
         return false;
     }
+    void realityHistory(const std::string& revision)
+    {
+        auto& r = model.reality;
+        if (!r.active || !r.planet || revision.empty() || revision.size() > 256 || revision.find('\0') != std::string::npos) {
+            toast(L("history.unavailable")); return;
+        }
+        r.historyRevision = revision; r.historyStatus = "verifying";
+        r.pick = {}; r.photos.clear(); journeyStops.clear(); model.ai = {};
+        ++r.revision; writeReality(); publish();
+    }
+    void realityGeographic(const std::string& coordinates)
+    {
+        std::istringstream input(coordinates);
+        double lon, lat, height; std::string excess;
+        if (!(input >> lon >> lat >> height) || (input >> excess) ||
+            !std::isfinite(lon) || !std::isfinite(lat) || !std::isfinite(height) ||
+            std::abs(lon) > 180 || std::abs(lat) > 90 || height < 1 || height > 15000000) {
+            toast(L("earth.invalid.destination")); return;
+        }
+        auto& r = model.reality;
+        if (!r.active || !r.planet) { toast(L("earth.required")); return; }
+        r.geodetic = true; r.destination[0] = lon; r.destination[1] = lat; r.destination[2] = height;
+        r.flightS = 4; r.pick = {}; journeyStops.clear();
+        writeReality(); publish();
+    }
     // Ω-XXVII: scripted / UI flight to a pose (render frame of the scene anchor; height may reach orbit)
     void realityFly(double x, double y, double z, double yaw, double pitch, double seconds)
     {
         auto& r = model.reality;
         if (!r.active) return;
+        r.geodetic = false;
         r.eye[0] = x; r.eye[1] = y; r.eye[2] = z; r.yaw = yaw; r.pitch = pitch;
         r.flightS = std::clamp(seconds, 0.0, 120.0);
         LL_INFOS("FinalverseShell") << "reality fly to " << x << "," << y << "," << z << " in " << seconds << " s" << LL_ENDL;
@@ -2689,6 +2754,11 @@ struct Engine
     void realityScaleStop(int stop)
     {
         static const double heights[] = { 12000000.0, 120000.0, 12000.0, 1200.0 };
+        auto& current = model.reality;
+        if (current.geodetic) {
+            current.destination[2] = stop >= 0 && stop < 4 ? heights[stop] : 250.0; // overview; no ground-clearance claim
+            current.flightS = 4; writeReality(); return;
+        }
         if (stop >= 0 && stop < 4)
         {
             const double h = heights[stop];
@@ -2702,6 +2772,16 @@ struct Engine
         if (!r.active) return;
         const double fx = -std::sin(r.yaw), fz = -std::cos(r.yaw), rx = std::cos(r.yaw), rz = -std::sin(r.yaw);
         const double dx = fx * forward + rx * strafe, dz = fz * forward + rz * strafe;
+        if (r.geodetic) {
+            // Bounded local navigation increments on WGS84; measurements still use the spatial service.
+            const double phi = r.destination[1] * M_PI / 180.0, e2 = 0.0066943799901413165;
+            const double w = std::sqrt(1.0 - e2 * std::sin(phi) * std::sin(phi));
+            const double n = 6378137.0 / w, meridian = 6378137.0 * (1.0-e2) / (w*w*w);
+            r.destination[1] = std::clamp(r.destination[1] - dz / (meridian+r.destination[2]) * 180.0/M_PI, -89.9999, 89.9999);
+            r.destination[0] = std::remainder(r.destination[0] + dx / ((n+r.destination[2])*std::max(.0001,std::abs(std::cos(phi)))) * 180.0/M_PI, 360.0);
+            r.destination[2] = std::clamp(r.destination[2] + up, 1.0, 15000000.0);
+            r.flightS = .2; writeReality(); return;
+        }
         double x = r.eye[0] + dx, z = r.eye[2] + dz;
         bool slid = false;
         if (realityBlocked(x, r.eye[1], z))
@@ -2904,6 +2984,14 @@ struct Engine
                 try
                 {
                     auto pd = bj::parse(readSmall(fs::path(frames) / "planet-status.json", 1 << 16)).as_object();
+                    if (str(pd, "history_status") == "unavailable" && str(pd, "requested_revision") == r.historyRevision)
+                        r.historyStatus = "unavailable";
+                    if (auto* h = pd.if_contains("history"); h && h->is_object() && str(h->as_object(), "revision") == r.historyRevision)
+                        r.historyStatus = str(h->as_object(), "status");
+                    if (auto* pending = pd.if_contains("remote_pending"))
+                        r.streamStatus = num(*pending) > 0 ? "earth.loading" : "";
+                    if (auto* failures = pd.if_contains("remote_failures"); failures && num(*failures) > 0 && r.streamStatus.empty())
+                        r.streamStatus = "earth.cached";
                     r.lon = num(pd.at("lon")); r.lat = num(pd.at("lat")); r.aboveM = num(pd.at("above_anchor_m"));
                     r.planetFar = pd.at("far_mode").as_bool(); r.contentShown = pd.at("content_shown").as_bool(); r.flying = pd.at("flight").as_bool();
                     r.planetDeepest = (uint32_t)num(pd.at("deepest_level")); r.planetResident = (uint32_t)num(pd.at("resident"));
@@ -4741,6 +4829,21 @@ void LLFloaterFinalverseShell::draw()
                 }
             }
         }
+        if (R.planet && (!R.historyRevision.empty() || !R.streamStatus.empty())) {
+            const S32 l = 24, t = H - 220, w = std::min(400, W - 244);
+            panel(l, t, l+w, t-48, 12.f, true);
+            std::string label = R.historyRevision.empty() ? L(R.streamStatus) :
+                L("history.title") + " · " + R.historyRevision + " · " + L("history." + R.historyStatus);
+            text(clip(label, w-32, 0), l+16, t-20, R.historyStatus == "unavailable" ? T.warn : T.ink2, 0);
+            if (R.historyRevisions.size() > 1) {
+                text(L("history.next"), l+16, t-39, T.accent, 0, true);
+                const auto it = std::find(R.historyRevisions.begin(), R.historyRevisions.end(), R.historyRevision);
+                const size_t next = it == R.historyRevisions.end() ? 0 : (size_t(it-R.historyRevisions.begin())+1)%R.historyRevisions.size();
+                LLRect rc(l+8,t-24,l+w-8,t-46);
+                if (m->focused("history-next")) focusRing(rc, 8);
+                m->hit(rc, [eng, revision = R.historyRevisions[next]] { eng->post([eng, revision] { eng->realityHistory(revision); }); }, "history-next");
+            }
+        }
         // Ω-XXVII scale ladder (right edge): the journey's semantic stops; click to fly there
         if (R.planet)
         {
@@ -5535,6 +5638,8 @@ void LLFloaterFinalverseShell::draw()
         else if (cmd == "walk") eng->post([eng, arg] { if ((arg == "on") != eng->walking) eng->walkToggle(); });
         // Ω-XXVI photographic reality
         else if (cmd == "reality") eng->post([eng, arg] { eng->goReality(arg); });
+        else if (cmd == "rhistory") eng->post([eng, arg] { eng->realityHistory(arg); });
+        else if (cmd == "rgoto") eng->post([eng, arg] { eng->realityGeographic(arg); });
         else if (cmd == "rmode") eng->post([eng, arg] { eng->realityMode(arg); });
         else if (cmd == "rmove") eng->post([eng, arg] { double f = 0, s2 = 0, u = 0; std::istringstream(arg) >> f >> s2 >> u; eng->realityMove(f, s2, u); });
         else if (cmd == "rlook") eng->post([eng, arg] { double y2 = 0, p2 = 0; std::istringstream(arg) >> y2 >> p2; eng->realityLook(y2, p2); });

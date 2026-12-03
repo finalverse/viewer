@@ -22,7 +22,10 @@
 #include "storm/genesis/runtime.h"
 #include "native_contexts.h"
 #include "reality_context.h"
+#include <limits>
+#include <mach/mach.h>
 #include "storm/planet/terrain.h"
+#include "planet_navigation.h"
 #include <deque>
 #include <SDL3/SDL.h>
 #include <openssl/sha.h>
@@ -116,7 +119,9 @@ struct Control {
   living::ScienceParams science;
   std::string nativeKey, graphFile;
   // Ω-XXVI reality context: a captured scene (finalverse.reality-scene/1) and a first-person camera
-  std::string realityScene, realityMode = "auto";
+  std::string realityScene, realityMode = "auto", worldlineRevision;
+  bool realityGeodetic = false;
+  std::array<double, 3> geographicDestination{};
   std::array<double, 3> realityEye{};
   bool realityHasEye = false;
   double realityYaw = 0, realityPitch = 0, realityFov = 60, realityFadeMs = 450, realityFlightS = 0;
@@ -198,7 +203,14 @@ Control control(const std::string &raw) {
     } else if (c.kind == "reality") {
       require(d.HasMember("reality"), "reality parameters");
       const auto &rp = d["reality"];
-      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms", "flight_s", "revision"});
+      keys(rp, {"scene"}, {"mode", "eye", "yaw", "pitch", "fov_deg", "pick", "fade_ms", "flight_s", "revision", "worldline_revision", "geodetic"});
+      if (rp.HasMember("worldline_revision")) c.worldlineRevision = text(rp["worldline_revision"], 256);
+      if (rp.HasMember("geodetic")) {
+        const auto& g = rp["geodetic"];
+        require(g.IsArray() && g.Size() == 3, "geodetic [longitude, latitude, ellipsoid height]");
+        c.geographicDestination = {number(g[0], -180, 180), number(g[1], -90, 90), number(g[2], 1, 15000000)};
+        c.realityGeodetic = true;
+      }
       c.realityScene = text(rp["scene"], 1024);
       require(fs::path(c.realityScene).is_absolute(), "absolute reality scene path");
       if (rp.HasMember("mode")) {
@@ -219,7 +231,7 @@ Control control(const std::string &raw) {
         c.pickNdc[1] = number(rp["pick"]["ndc"][1], -1, 1);
         c.pickSeq = integer(rp["pick"]["sequence"]);
       }
-      c.nativeKey = "reality|" + c.realityScene + (rp.HasMember("revision") ? "|" + std::to_string(int(number(rp["revision"], 0, 1e9))) : std::string());   // Ω-XXVII: a new scene revision reloads
+      c.nativeKey = "reality|" + c.realityScene + "|" + c.worldlineRevision + (rp.HasMember("revision") ? "|" + std::to_string(int(number(rp["revision"], 0, 1e9))) : std::string());   // Ω-XXVII: a new scene revision reloads
     } else {
       throw std::runtime_error("context kind must be fwd, astronomical, scientific, abstract or reality");
     }
@@ -710,6 +722,9 @@ int main(int argc, char **argv) {
     // Ω-XXVI reality context state
     living::RealityScene reality;
     bool realityActive = false;
+    uint64_t realityGeneration = 0;
+    std::string requestedWorldline;
+    bool geographicCamera = false;
     std::array<double, 3> realityEye{0, 1.6, 0};
     double realityYaw = 0, realityPitch = 0, realityFov = 60;
     uint64_t lastPickSeq = 0;
@@ -717,7 +732,7 @@ int main(int argc, char **argv) {
     // Ω-XXVII Living Earth: planetary terrain under a reality scene, and the scripted flight between poses
     std::unique_ptr<storm::planet::PlanetTerrain> planet;
     storm::planet::TerrainFrame planetFrame;
-    struct Flight { bool on = false; double t0 = 0, dur = 0; std::array<double, 3> e0{}, e1{}; double y0 = 0, y1 = 0, p0 = 0, p1 = 0; } flight;
+    struct Flight { bool on = false, geographic = false; double t0 = 0, dur = 0; std::array<double, 3> e0{}, e1{}; double y0 = 0, y1 = 0, p0 = 0, p1 = 0; } flight;
     bool planetContentShown = true, planetRingShown = true;
     double planetLightAlt = -1;
     // Ω-XXVII: visibility of the Genesis base under a reality scene. Massing (diagnostic) shows the semantic proxies
@@ -1041,19 +1056,34 @@ int main(int argc, char **argv) {
                 genesis.clear();
                 nativeActive = false;
                 native.kind = living::NativeScene::Kind::None;
+                realityActive = false;
+                haveContext = false;
+                planet.reset(); // joins/cancels old provider before resolving another revision
+                flight = Flight{};
+                geographicCamera = false;
+                requestedWorldline = c.worldlineRevision;
                 reality.mode = c.realityMode;
-                reality.load(renderer, c.realityScene);
-                planet.reset();
+                reality.load(renderer, c.realityScene, c.worldlineRevision, ++realityGeneration);
                 planetContentShown = true;
                 if (reality.planet.present) {
                   storm::planet::TerrainConfig tc;
                   tc.store = reality.planet.store;
                   tc.imagery_layer = reality.planet.imageryLayer;
-                  const double seat = storm::planet::store_height(tc.store, reality.planet.lon, reality.planet.lat);
-                  need(std::isfinite(seat), "planet store has no elevation at the reality anchor");
+                  const auto& delivery = reality.planet.delivery;
+                  tc.remote_manifest = delivery.manifest; tc.remote_manifest_sha256 = delivery.sha256;
+                  tc.remote_cache = delivery.cache; tc.remote_principal = delivery.principal;
+                  tc.remote_disk_budget = delivery.diskBudget; tc.remote_concurrency = delivery.concurrency;
+                  const char* fixture = std::getenv("FINALVERSE_ALLOW_LOOPBACK_FIXTURES");
+                  need(!delivery.loopback || (fixture && std::string(fixture) == "1"), "loopback needs explicit fixture launch");
+                  tc.remote_allow_loopback = delivery.loopback;
+                  const double observedSeat = delivery.manifest.empty() ? storm::planet::store_height(tc.store, reality.planet.lon, reality.planet.lat) : std::numeric_limits<double>::quiet_NaN();
+                  reality.planet.anchorObserved = std::isfinite(observedSeat);
+                  need(reality.planet.anchorObserved || !delivery.manifest.empty(), "planet store has no elevation at the reality anchor");
+                  // Keep the frame fixed as data arrives; this fallback is explicitly not surveyed elevation.
+                  const double seat = reality.planet.anchorObserved ? observedSeat : 0.0;
                   tc.anchor = {reality.planet.lon, reality.planet.lat, seat};
                   tc.sse_px = float(reality.planet.ssePx);
-                  tc.site.on = true;
+                  tc.site.on = reality.base.present && reality.planet.anchorObserved;
                   tc.site.x0 = reality.planet.site[0]; tc.site.z0 = reality.planet.site[1]; tc.site.x1 = reality.planet.site[2]; tc.site.z1 = reality.planet.site[3];
                   tc.site.y = -0.3; tc.site.margin = 120;
                   planet = std::make_unique<storm::planet::PlanetTerrain>(renderer, tc);
@@ -1166,6 +1196,20 @@ int main(int argc, char **argv) {
                   environmentFor = "atmosphere";
                   lookFor.clear();
                   realityActive = true;
+                } else if (planet) {
+                  auto st = living::style_for("cinematic", false);
+                  st.look.backdrop = storm::Presentation::Backdrop::Atmosphere;
+                  st.look.vignette = 0.f; st.look.grain = 0.f;
+                  st.look.aerial_scale = 0.f; st.look.fog_density = 0.f;
+                  need(renderer.set_presentation(st.look), renderer.error());
+                  float travel[3]; living::sun_vector(reality.planet.sunElevation, reality.planet.sunAzimuth, travel);
+                  renderer.set_sun_direction(travel);
+                  const auto centre = planet->frame().to_render({0, 0, 0});
+                  renderer.set_planet_frame(centre.data(), 6371.0, .001);
+                  renderer.apply_atmospheric_lighting(1.f);
+                  renderer.set_environment_from_atmosphere();
+                  environmentFor = "atmosphere";
+                  realityActive = true;
                 } else {
                 // captured appearance is presented as captured: neutral grade, no artistic haze;
                 // procedural/engineering meshes get a soft studio light so they read as models
@@ -1187,7 +1231,17 @@ int main(int argc, char **argv) {
                 reality.set_mode(renderer, c.realityMode, c.reduced_motion);
                 if (reality.base.present) applyBase();
               }
+              if (c.realityGeodetic) {
+                need(bool(planet), "geographic destination needs planetary scene");
+                const auto& g = c.geographicDestination;
+                c.realityEye = planet->frame().to_render(storm::planet::geodetic_to_ecef({g[0], g[1], g[2]}));
+                if (c.realityFlightS <= 0 && !c.reduced_motion && storm::planet::norm(storm::planet::sub(c.realityEye, realityEye)) > 1e-3)
+                  c.realityFlightS = 4; // direct geographic controls also avoid interpolation through the ellipsoid
+                c.realityHasEye = true;
+                geographicCamera = true;
+              } else if (c.realityHasEye && c.realityFlightS > 0) geographicCamera = false;
               if (c.realityHasEye) {
+                flight.geographic = geographicCamera;
                 if (c.realityFlightS > 0 && !c.reduced_motion) {
                   flight.on = false;   // started below from the currently shown pose
                   flight.dur = c.realityFlightS;
@@ -1542,6 +1596,27 @@ int main(int argc, char **argv) {
       } catch (const std::exception &e) {
         refusals++;
         lastError = e.what();
+        if (!realityActive && realityGeneration > 0) {
+          // Replace the previous frame on refusal: a historical selection must never leave current imagery visible.
+          reality.release(renderer);
+          planet.reset();
+          if (useShm) {
+            const auto stride = transport.stride_for(captureW);
+            std::memset(transport.back_pixels(), 0, size_t(stride) * captureH);
+            auto& m = transport.back_meta(); m = {};
+            m.width = captureW; m.height = captureH; m.stride = stride;
+            m.refusals = refusals; m.flags = fvft::SETTLED;
+            fvft::copy_text(m.last_error, sizeof m.last_error, lastError);
+            fvft::copy_text(m.synchronization, sizeof m.synchronization, "refused");
+            transport.publish();
+          }
+          rapidjson::StringBuffer b; Writer w(b); w.StartObject();
+          w.Key("schema"); w.String("finalverse.planet-status/1");
+          w.Key("history_status"); w.String("unavailable");
+          w.Key("requested_revision"); w.String(requestedWorldline.c_str());
+          w.Key("error"); w.String(lastError.c_str()); w.EndObject();
+          try { save(out / "planet-status.json", b.GetString()); } catch (...) {}
+        }
         std::cerr << "FINALVERSE spatial render: control refused: " << e.what() << "\n";
       }
       // ---------------------------------------------------------- Ω-XX Genesis stream
@@ -1624,6 +1699,9 @@ int main(int argc, char **argv) {
           for (int j : {0, 2}) shownEye[j] = flight.e0[j] + (flight.e1[j] - flight.e0[j]) * e;
           const double a0 = std::log(std::max(flight.e0[1], 0.0) + 2.0), a1 = std::log(std::max(flight.e1[1], 0.0) + 2.0);
           shownEye[1] = std::exp(a0 + (a1 - a0) * e) - 2.0;
+          if (flight.geographic && planet) {
+            shownEye = living::geographicFlight(planet->frame(), flight.e0, flight.e1, e);
+          }
           shownYaw = flight.y0 + (flight.y1 - flight.y0) * e;
           shownPitch = flight.p0 + (flight.p1 - flight.p0) * e;
           if (u >= 1.0) { flight.on = false; flight.dur = 0; }
@@ -1646,6 +1724,13 @@ int main(int argc, char **argv) {
           const double reach = std::max(10.0, shownEye[1]);
           tc.target = fr.from_render({shownEye[0] + fwd[0] * reach, shownEye[1] + fwd[1] * reach, shownEye[2] + fwd[2] * reach});
           tc.up = std::fabs(fwd[1]) > .995f ? fr.dir_from_render({std::sin(shownYaw), 0, std::cos(shownYaw) * -1.0}) : fr.dir_from_render({0, 1, 0});
+          if (geographicCamera) {
+            const auto here = sp::ecef_to_geodetic(tc.eye);
+            const auto local = sp::LocalFrame::at({here.lon_deg, here.lat_deg, 0});
+            const double geographicReach = std::max(10.0, here.h);
+            tc.target = sp::add(tc.eye, sp::mul(local.dir_from_render({fwd[0], fwd[1], fwd[2]}), geographicReach));
+            tc.up = std::fabs(fwd[1]) > .995f ? local.dir_from_render({std::sin(shownYaw), 0, -std::cos(shownYaw)}) : local.dir_from_render({0, 1, 0});
+          }
           tc.fov_y_rad = realityFov * M_PI / 180;
           tc.width = captureW; tc.height = captureH;
           {
@@ -1750,6 +1835,12 @@ int main(int argc, char **argv) {
             rapidjson::StringBuffer attributionJson;
             Writer attributionWriter(attributionJson);
             attributionWriter.String(reality.planet.attribution.data(), static_cast<rapidjson::SizeType>(reality.planet.attribution.size()));
+            rapidjson::StringBuffer historyJson; Writer hw(historyJson);
+            hw.StartObject(); hw.Key("revision"); hw.String(reality.planet.delivery.revision.c_str());
+            hw.Key("manifest_sha256"); hw.String(reality.planet.delivery.sha256.c_str());
+            hw.Key("status"); hw.String(reality.planet.delivery.revision.empty() ? "current" : "pinned"); hw.EndObject();
+            task_vm_info_data_t vm{}; mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
+            const bool memoryObserved = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm), &vmCount) == KERN_SUCCESS;
             std::ostringstream pj;
             pj.precision(10);
             pj << "{\"schema\":\"finalverse.planet-status/1\",\"lon\":" << g.lon_deg << ",\"lat\":" << g.lat_deg << ",\"altitude_m\":" << planetFrame.altitude_m
@@ -1768,6 +1859,20 @@ int main(int argc, char **argv) {
                << ",\"tile_metadata\":" << ps.tile_metadata << ",\"peak_tile_metadata\":" << ps.peak_tile_metadata
                << ",\"max_tile_metadata\":" << planet->config().max_tile_metadata << ",\"metadata_pruned\":" << ps.metadata_pruned
                << ",\"flight\":" << (flight.on ? "true" : "false") << ",\"fps\":" << fps << ",\"frame_ms_p95\":" << p95
+               << ",\"process_memory_observed\":" << (memoryObserved ? "true" : "false")
+               << ",\"adapter_process_resident_bytes\":" << (memoryObserved ? vm.resident_size : 0)
+               << ",\"adapter_process_footprint_bytes\":" << (memoryObserved ? vm.phys_footprint : 0)
+               << ",\"remote_cpu_reserved_bytes\":" << ps.remote_cpu_reserved_bytes
+               << ",\"cpu_streaming_reserved_bytes\":" << ps.cpu_reserved_bytes + ps.remote_cpu_reserved_bytes
+               << ",\"remote_requests\":" << ps.remote_requests << ",\"remote_bytes\":" << ps.remote_bytes
+               << ",\"remote_cache_hits\":" << ps.remote_cache_hits << ",\"remote_admissions\":" << ps.remote_admissions
+               << ",\"remote_cancelled\":" << ps.remote_cancelled << ",\"remote_stale\":" << ps.remote_stale
+               << ",\"remote_failures\":" << ps.remote_failures << ",\"remote_retries\":" << ps.remote_retries
+               << ",\"remote_cache_bytes\":" << ps.remote_cache_bytes << ",\"remote_active_bytes\":" << ps.remote_active_bytes
+               << ",\"remote_evictions\":" << ps.remote_evictions << ",\"remote_disk_bytes\":" << ps.remote_disk_bytes
+               << ",\"remote_generation\":" << ps.remote_generation << ",\"remote_pending\":" << ps.remote_pending
+               << ",\"anchor_observed\":" << (reality.planet.anchorObserved ? "true" : "false")
+               << ",\"history\":" << historyJson.GetString()
                << ",\"attribution\":" << attributionJson.GetString() << "}";
             try { save(out / "planet-status.json", pj.str()); } catch (const std::exception &) {}
           }

@@ -20,6 +20,7 @@
 // proxy's entity (with the proxy's stated confidence and validation state). Presentation only:
 // nothing here writes world state.
 #pragma once
+#include "planet_delivery.h"
 #include "storm/render/renderer.h"
 #include "storm/splat/gaussian_cloud.h"
 #include <rapidjson/document.h>
@@ -29,6 +30,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -108,6 +110,8 @@ struct RealityBase {
 struct RealityPlanet {
   bool present = false;
   std::string store, imageryLayer = "imagery";
+  PlanetDelivery delivery;
+  bool anchorObserved = false;
   std::string attribution = "See scene source manifest; source attribution unverified";
   double lon = 0, lat = 0, showBelow = 2500.0, ssePx = 3.0, sunElevation = 38, sunAzimuth = 150;
   std::array<double, 4> site{-700, -1100, 1105, 700};
@@ -199,7 +203,7 @@ class RealityScene {
     }
   }
 
-  void load(storm::Renderer &r, const std::string &file) {
+  void load(storm::Renderer &r, const std::string &file, const std::string &revision = {}, uint64_t generation = 1) {
     const auto t0 = std::chrono::steady_clock::now();
     release(r);
     need(std::filesystem::path(file).is_absolute(), "absolute path");
@@ -214,6 +218,11 @@ class RealityScene {
     d.Parse(ss.str().c_str());
     need(!d.HasParseError() && d.IsObject(), "JSON object");
     need(str(d, "schema") == "finalverse.reality-scene/1", "schema finalverse.reality-scene/1");
+    if (d.HasMember("planet") && d["planet"].IsObject() && d["planet"].HasMember("history")) {
+      need(!d.HasMember("base"), "historical terrain cannot include an unpinned current base");
+      for (const char* key : {"representations", "proxies"})
+        need(!d.HasMember(key) || (d[key].IsArray() && d[key].Empty()), "historical terrain cannot include unpinned current representations");
+    }
     path = file;
     id = str(d, "scene_id", "scene");
     title = str(d, "title", id);
@@ -224,7 +233,7 @@ class RealityScene {
     }
     if (d.HasMember("start")) {
       auto &s = d["start"];
-      if (s.HasMember("eye")) { auto e = nums(s["eye"], 3, "start.eye"); startEye = {e[0], e[1], e[2]}; }
+      if (s.HasMember("eye")) startEye = planetaryEye(s["eye"]);
       if (s.HasMember("yaw")) startYaw = s["yaw"].GetDouble();
       if (s.HasMember("pitch")) startPitch = s["pitch"].GetDouble();
       if (s.HasMember("fov_deg")) startFov = s["fov_deg"].GetDouble();
@@ -251,7 +260,10 @@ class RealityScene {
       const auto &pl = d["planet"];
       need(pl.IsObject() && pl.HasMember("anchor") && pl["anchor"].IsArray() && pl["anchor"].Size() == 2, "planet anchor [lon, lat]");
       this->planet.present = true;
+      const char* principal = std::getenv("FINALVERSE_GEOGRAPHIC_PRINCIPAL");
+      this->planet.delivery = planetDelivery(pl, revision, generation, principal ? principal : "");
       this->planet.store = str(pl, "store");
+      if (!this->planet.delivery.manifest.empty()) this->planet.store = this->planet.delivery.cache + "/active";
       this->planet.imageryLayer = str(pl, "imagery_layer", "imagery");
       if (pl.HasMember("attribution")) {
         const auto &attribution = pl["attribution"];
