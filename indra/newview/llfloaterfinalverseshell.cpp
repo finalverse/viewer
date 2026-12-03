@@ -2820,7 +2820,7 @@ struct Engine
     }
     // Ω-XXVI Infinity reality intelligence: one typed operation per ask (tools/pre/reality_service.py)
     std::string realityAiDir = std::getenv("FINALVERSE_REALITY_DIR") ? std::getenv("FINALVERSE_REALITY_DIR") : "";
-    std::string realityAiId;
+    std::string realityAiId, realityAiScene, realityAiHistory;
     void realityAsk(const std::string& text)
     {
         model.ai = AiCard{};
@@ -2831,6 +2831,11 @@ struct Engine
         aiStarted = Clock::now();
         bj::object req{ { "schema", "finalverse.reality-ask/1" }, { "id", realityAiId }, { "text", text }, { "scene", r.scene }, { "title", r.title }, { "mode", r.mode },
                         { "units_short", r.units.find("metre") != std::string::npos ? "m" : "units" } };
+        realityAiScene = r.scene;
+        realityAiHistory = r.historyRevision;
+        req["history_revision"] = r.historyRevision;
+        if (r.planet && r.planetFps > 0)
+            req["geographic_position"] = bj::array{ r.lon, r.lat };
         if (r.pick.valid)
         {
             req["picked"] = r.pick.label;
@@ -2855,6 +2860,12 @@ struct Engine
         {
             auto j = bj::parse(readSmall(p, 1 << 20)).as_object();
             auto& c = model.ai;
+            if (model.reality.scene != realityAiScene || model.reality.historyRevision != realityAiHistory)
+            {
+                c.stage = "cancelled";
+                fs::remove(p);
+                return;
+            }
             c.operation = str(j, "operation");
             c.intent = str(j, "rationale");
             c.authority = str(j, "authority");
@@ -2872,6 +2883,8 @@ struct Engine
                     const std::string act = std::string(x.as_string());
                     c.actions.push_back(act);
                     if (act.rfind("rmode:", 0) == 0) realityMode(act.substr(6));
+                    else if (act.rfind("rgoto:", 0) == 0 && c.operation == "FlyToMappedPlace" && model.reality.historyRevision.empty())
+                        realityGeographic(act.substr(6));
                     else if (act == "measure:on") { model.reality.measuring = true; model.reality.measurePoints = 0; model.reality.measureDist = -1; }
                     else if (act.rfind("photos:", 0) == 0) model.reality.photos = act.substr(7);
                     else if (act.rfind("rscale:", 0) == 0) realityScaleStop(std::atoi(act.c_str() + 7));
