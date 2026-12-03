@@ -47,7 +47,7 @@ inline constexpr uint32_t kMaxWidth = 3840, kMaxHeight = 2160;
 enum PixelFormat : uint32_t { RGBA8_UNORM = 1 };
 enum ColorSpace : uint32_t { SRGB_DISPLAY_REFERRED = 1 };  // 8-bit encoded, shown as-is
 enum State : uint32_t { STARTING = 0, LIVE = 1, CLOSED = 2 };
-enum Flags : uint32_t { SETTLED = 1, LIVE_WORLD = 2 };
+enum Flags : uint32_t { SETTLED = 1, LIVE_WORLD = 2, AWAITING_TERRAIN = 4 };
 
 inline uint64_t now_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 

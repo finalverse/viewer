@@ -4,6 +4,7 @@ import SwiftUI
 
 struct Destination: Decodable, Identifiable {
     let id, edition, title, area, summary, artwork: String
+    let payload: String?
     let bytes: Int
     let zones: [String:String]
 }
@@ -34,6 +35,7 @@ final class Library: ObservableObject {
     @Published var busy = false
     @Published var message: String?
     @Published var directory: URL?
+    @Published var arrival: UInt64 = 0
     @Published var station = 0
     @Published var storage: Object = [:]
     @Published var sourceOpen = false
@@ -98,6 +100,7 @@ final class Library: ObservableObject {
         task.arguments=[c.media,out.path,"2000000","hidden"]
         var env=ProcessInfo.processInfo.environment
         env["FINALVERSE_STORM_SIZE"]="1280x720"; env["FINALVERSE_STORM_QUALITY"]="high"
+        if geographic { env["FINALVERSE_STORM_SHADOWS"]="1" }
         task.environment=env
         let log=folder.appendingPathComponent("renderer.log")
         FileManager.default.createFile(atPath:log.path,contents:nil)
@@ -141,8 +144,8 @@ final class Library: ObservableObject {
         if geographic, let planet=recipe["planet"] as? Object, let a=planet["anchor"] as? [Double] {
             if index<3 {
                 p.removeValue(forKey:"eye")
-                p["geodetic"]=[a[0],a[1],[12000000.0,56000.0,2200.0][index]]
-                p["yaw"]=0.0;p["pitch"] = -1.53
+                p["geodetic"]=[a[0],a[1],[500000.0,56000.0,2200.0][index]]
+                p["yaw"]=index==0 ? 2.2 : 0.0;p["pitch"] = [-0.52,-1.18,-1.45][index]
             } else if index==4,let proxies=recipe["proxies"] as? [Object],let center=proxies.first?["centre"] as? [Double] {
                 p["eye"]=[center[0],center[1]+8,center[2]+20];p["yaw"]=0.0;p["pitch"] = -0.34
             }
@@ -150,7 +153,18 @@ final class Library: ObservableObject {
         else if active?.id=="interior" {p["mode"]=index==0 ? "photographic":"engineering"}
         else if index==1 {p["eye"]=[18.0,6.0,48.0];p["yaw"]=0.3;p["pitch"]=0.03}
         p["scene"]=scene.path; pose=p
+        arrival = UInt64(sequence + 1)
         send(flight:animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.8:0)
+    }
+    var onBeijingLane: Bool { geographic && station==3 && ["earth","beijing"].contains(active?.id ?? "") }
+    func walk(_ distance:Double) {
+        guard ready, onBeijingLane, var eye=pose["eye"] as? [Double] else{return}
+        let yaw=pose["yaw"] as? Double ?? 0
+        // Keep the visitor on the registered principal pedestrian lane.
+        eye[0]=min(203,max(198,eye[0]-sin(yaw)*distance))
+        eye[2]=min(-115,max(-312,eye[2]-cos(yaw)*distance))
+        pose["eye"]=eye
+        send(flight:0)
     }
     func adjust(yaw:Double=0,pitch:Double=0,zoom:Double=0) {
         guard ready else{return}

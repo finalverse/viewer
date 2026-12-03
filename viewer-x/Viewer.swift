@@ -27,7 +27,7 @@ struct Wordmark:View {
 }
 struct Surface: NSViewRepresentable {
     let dir:URL
-    let model:Library
+    @ObservedObject var model:Library
     func makeNSView(context:Context)->FVSurface {
         let view=FVSurface(frame:.zero,device:MTLCreateSystemDefaultDevice())
         view.frameDirectory=dir.path
@@ -38,7 +38,7 @@ struct Surface: NSViewRepresentable {
         view.setAccessibilityLabel("Live Storm scene")
         return view
     }
-    func updateNSView(_ view:FVSurface, context:Context){}
+    func updateNSView(_ view:FVSurface, context:Context){view.arrivalSequence=model.arrival}
 }
 
 struct DestinationCard:View {
@@ -162,6 +162,10 @@ struct Journey:View {
                                 .background(model.station==idx ? accent:Color.clear,in:Capsule())}
                                 .buttonStyle(.plain).keyboardShortcut(KeyEquivalent(Character(String(idx+1))),modifiers:[])
                         }
+                        if model.onBeijingLane {
+                            Button{model.walk(1.4)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
+                            Button{model.walk(-1.4)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
+                        }
                         Divider().frame(height:19)
                         Button{model.adjust(zoom:-5)}label:{Image(systemName:"plus.magnifyingglass")}.buttonStyle(.plain).help("Zoom in")
                         Button{model.adjust(zoom:5)}label:{Image(systemName:"minus.magnifyingglass")}.buttonStyle(.plain).help("Zoom out")
@@ -183,7 +187,7 @@ struct Storage:View{
             HStack{Text("Working set limit");Spacer();Menu("\(budget) MiB"){ForEach([64,192,384,768,1536],id:\.self){v in Button("\(v) MiB"){model.manage("budget",["--mib",String(v)])}}}}
             Divider()
             ForEach(model.entries){item in
-                let local=items[item.id]
+                let local=items[item.payload ?? item.id]
                 HStack{VStack(alignment:.leading){Text(item.title);Text(local==nil ? "In pack archive":"Available locally").font(.caption).foregroundStyle(.secondary)}
                     Spacer();Text(ByteCountFormatter.string(fromByteCount:Int64(item.bytes),countStyle:.file)).foregroundStyle(.secondary)
                     if let local=local{Button{model.manage("pin",["--pack",item.id])} label:{Image(systemName: local["pinned"] as? Bool == true ? "pin.fill":"pin")}.help("Toggle pin")}

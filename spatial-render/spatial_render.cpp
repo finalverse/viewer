@@ -1749,7 +1749,18 @@ int main(int argc, char **argv) {
           renderer.set_camera_look_at(planetFrame.eye, planetFrame.target, planetFrame.up);
           renderer.set_planet_frame(planetFrame.planet_centre, 6371.0, planetFrame.km_per_unit);
           const double above = planetFrame.altitude_m - fr.anchor.h;
-          if (planetFrame.altitude_m > 40000.0) { const double obs[3] = {planetFrame.target[0], planetFrame.target[1], planetFrame.target[2]}; renderer.set_lighting_observer(obs); }
+          if (planetFrame.altitude_m > 40000.0) {
+            // Sample daylight where the camera ray meets the ellipsoid. The look-at point
+            // can lie hundreds of kilometres above the surface during an oblique approach.
+            const auto direction = sp::normalize(sp::sub(tc.target, tc.eye));
+            const double range = sp::ray_ellipsoid(tc.eye, direction);
+            const auto surface = range >= 0 ? sp::add(tc.eye, sp::mul(direction, range))
+                                            : sp::geodetic_to_ecef({sp::ecef_to_geodetic(tc.eye).lon_deg, sp::ecef_to_geodetic(tc.eye).lat_deg, 0});
+            const auto observer = planetFrame.far_mode
+                ? sp::mul(fr.dir_to_render(sp::sub(surface, tc.eye)), .001)
+                : fr.to_render(surface);
+            renderer.set_lighting_observer(observer.data());
+          }
           else renderer.set_lighting_observer(nullptr);
           if (planetLightAlt < 0 || std::fabs(std::log((above + 10) / (planetLightAlt + 10))) > .05) { renderer.apply_atmospheric_lighting(1.f); planetLightAlt = above; }
           // anchor-frame content (district, captures, proxies) only near the ground and never in the far frame
@@ -1798,7 +1809,10 @@ int main(int argc, char **argv) {
           readbackMs.push_back(lastCaptureMs); if (readbackMs.size() > 240) readbackMs.pop_front();
           publishTimes.push_back(std::chrono::duration<double>(Clock::now() - started).count()); if (publishTimes.size() > 240) publishTimes.pop_front();
           fvft::SlotMeta &m = transport.back_meta();
-          frameTags[renderer.stats().frame_index % frameTags.size()] = {active.sequence, moving ? 0u : uint32_t(fvft::SETTLED)};
+          uint32_t readiness = moving ? 0u : uint32_t(fvft::SETTLED);
+          if (planet && !planetContentShown && shownPitch < 0 && planet->stats().selected == 0 && planet->stats().missing)
+            readiness |= fvft::AWAITING_TERRAIN;
+          frameTags[renderer.stats().frame_index % frameTags.size()] = {active.sequence, readiness};
           const FrameTag tagR = frameTags[renderer.stats().captured_frame_index % frameTags.size()];
           m.frame_index = renderer.stats().captured_frame_index; m.render_start_ns = t0ns; m.control_sequence = tagR.sequence; m.source_revision = 0;
           m.reserved = qualityCode(renderer.quality().name);

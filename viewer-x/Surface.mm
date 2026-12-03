@@ -8,6 +8,10 @@
     id<MTLRenderPipelineState> _pipeline;
     id<MTLTexture> _textures[3];
     dispatch_semaphore_t _available[3];
+    id<MTLTexture> _outgoing;
+    UInt64 _composedSequence;
+    NSFileHandle *_presentationLog;
+    CFTimeInterval _blendStart;
     NSUInteger _next, _framesShown;
 }
 - (instancetype)initWithFrame:(NSRect)rect device:(id<MTLDevice>)device {
@@ -15,6 +19,10 @@
         self.preferredFramesPerSecond = 60;
         self.clearColor = MTLClearColorMake(.035,.05,.065,1);
         _queue = [device newCommandQueue];
+        NSString *log = NSProcessInfo.processInfo.environment[@"FINALVERSE_PRESENTATION_LOG"];
+        if (log && ![NSFileManager.defaultManager fileExistsAtPath:log] &&
+            [NSFileManager.defaultManager createFileAtPath:log contents:nil attributes:nil])
+            _presentationLog=[NSFileHandle fileHandleForWritingAtPath:log];
         for (auto &slot : _available) slot = dispatch_semaphore_create(1);
         NSString *shader = [NSString stringWithUTF8String:R"(
 #include <metal_stdlib>
@@ -24,9 +32,11 @@ vertex Point screen(uint i [[vertex_id]],constant float2& fit [[buffer(0)]]) {
     float2 uv=float2((i<<1)&2,i&2);
     return {float4((uv*2-1)*fit,0,1),float2(uv.x,1-uv.y)};
 }
-fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> previous [[texture(1)]], constant float& weight [[buffer(0)]]) {
     constexpr sampler s(filter::linear,address::clamp_to_edge);
-    return float4(tex.sample(s,in.uv).rgb,1);
+    float3 target=tex.sample(s,in.uv).rgb;
+    if (weight>=1) return float4(target,1);
+    return float4(mix(previous.sample(s,in.uv).rgb,target,smoothstep(0.f,1.f,weight)),1);
 })"];
         NSError *error = nil;
         auto lib = [device newLibraryWithSource:shader options:nil error:&error];
@@ -51,7 +61,7 @@ fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)
     auto slot = _available[_next];
     if (dispatch_semaphore_wait(slot, DISPATCH_TIME_NOW)) return;
     fvft::Acquired f;
-    if (!_consumer.acquire(f) || fvft::text(f.meta.context,sizeof f.meta.context) != "4f9d0c8e-0000-5000-8000-0000000000d4" || f.meta.control_sequence == 0) {
+    if (!_consumer.acquire(f) || fvft::text(f.meta.context,sizeof f.meta.context) != "4f9d0c8e-0000-5000-8000-0000000000d4" || f.meta.control_sequence == 0 || f.meta.control_sequence < self.arrivalSequence || (f.meta.flags & fvft::AWAITING_TERRAIN)) {
         dispatch_semaphore_signal(slot); return;
     }
     auto drawable = self.currentDrawable;
@@ -63,6 +73,18 @@ fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)
         d.usage = MTLTextureUsageShaderRead;
         _textures[_next] = [self.device newTextureWithDescriptor:d];
     }
+    if (_composedSequence != self.arrivalSequence) {
+        _composedSequence=self.arrivalSequence;
+        // Remove the previous texture from the upload ring before retaining it for the dissolve.
+        if (_framesShown && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            NSUInteger last=(_next+2)%3;
+            _outgoing=_textures[last];
+            _textures[last]=nil;
+        }
+        _blendStart=CACurrentMediaTime();
+    }
+    float weight = _outgoing ? std::min(1.,(CACurrentMediaTime()-_blendStart)/0.38) : 1;
+    if (weight>=1) _outgoing=nil;
     auto tex = _textures[_next];
     [tex replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:f.pixels bytesPerRow:f.meta.stride];
     auto cb = [_queue commandBuffer];
@@ -73,8 +95,18 @@ fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)
     [encoder setRenderPipelineState:_pipeline];
     [encoder setVertexBytes:fit length:sizeof fit atIndex:0];
     [encoder setFragmentTexture:tex atIndex:0];
+    [encoder setFragmentTexture:_outgoing ?: tex atIndex:1];
+    [encoder setFragmentBytes:&weight length:sizeof weight atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder endEncoding];
+    if (_presentationLog) {
+        NSFileHandle *log=_presentationLog;
+        uint64_t frame=f.meta.frame_index, sequence=f.meta.control_sequence;
+        [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+            NSString *row=[NSString stringWithFormat:@"%llu,%llu,%.6f\n",frame,sequence,d.presentedTime];
+            @synchronized(log) { [log writeData:[row dataUsingEncoding:NSUTF8StringEncoding]]; }
+        }];
+    }
     [cb presentDrawable:drawable];
     [cb addCompletedHandler:^(id<MTLCommandBuffer> b){dispatch_semaphore_signal(slot);}];
     [cb commit];
