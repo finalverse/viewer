@@ -60,6 +60,14 @@ final class Library: ObservableObject {
     @Published var sourceOpen = false
     private let worker = DispatchQueue(label:"org.finalverse.pack-worker", qos:.userInitiated)
     private var config: Configuration?
+    var radianceEngine: AnyObject?
+    private(set) var camera = Object()
+    @Published private(set) var cameraSequence = 0
+    @Published private(set) var sunStrength = 1.0
+    func toggleSun() {
+        sunStrength = sunStrength == 1 ? 0 : 1
+        send(flight:0)
+    }
     private var process: Process?
     private var root: URL?, scene: URL?, recipe = Object()
     private var timer: Timer?
@@ -70,7 +78,7 @@ final class Library: ObservableObject {
         do {
             let c = try Configuration.read()
             entries = try JSONDecoder().decode([Destination].self,from:Data(contentsOf:URL(fileURLWithPath:c.catalog)))
-            let preferred = UserDefaults.standard.string(forKey: "stormRenderSize") ?? c.defaultRenderSize
+            let preferred = ProcessInfo.processInfo.environment["FINALVERSE_STORM_SIZE"] ?? UserDefaults.standard.string(forKey: "stormRenderSize") ?? c.defaultRenderSize
             renderSize = preferred.flatMap(RenderSize.init(rawValue:)) ?? .hd
             config=c
         } catch { message=error.localizedDescription }
@@ -130,6 +138,32 @@ final class Library: ObservableObject {
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent("fv-viewer-"+UUID().uuidString)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         root=folder
+        if recipe["radiance"] is String, FVSurface.hasRadianceEngine(),
+           ProcessInfo.processInfo.environment["STORM_COMPATIBILITY"] != "1" {
+            let token=generation
+            let size=renderSize.rawValue.split(separator:"x").compactMap { UInt($0) }
+            FVSurface.prepareRadiance(url.path,width:size[0],height:size[1]) { engine,reason in
+                guard token==self.generation else {return}
+                do {
+                    if let engine=engine {
+                        let frames=folder.appendingPathComponent("frames")
+                        try FileManager.default.createDirectory(at:frames,withIntermediateDirectories:true)
+                        let status:Object=["title":item.title,"backend":"Storm Radiance Metal","width":size[0],"height":size[1]]
+                        try JSONSerialization.data(withJSONObject:status).write(to:frames.appendingPathComponent("reality-status.json"),options:.atomic)
+                        self.radianceEngine=engine as AnyObject
+                        self.directory=frames
+                        self.go(0,animated:false)
+                    } else {
+                        NSLog("Storm compatibility fallback: %@",reason ?? "Unavailable")
+                        try self.launchCompatibility(folder,item:item,config:c)
+                    }
+                } catch {self.message=error.localizedDescription;self.close()}
+            }
+            return
+        }
+        try launchCompatibility(folder,item:item,config:c)
+    }
+    private func launchCompatibility(_ folder:URL,item:Destination,config c:Configuration) throws {
         let out=folder.appendingPathComponent("frames"), task=Process()
         task.currentDirectoryURL=folder;task.executableURL=URL(fileURLWithPath:c.renderer)
         task.arguments=[c.media,out.path,"2000000","hidden"]
@@ -169,10 +203,27 @@ final class Library: ObservableObject {
             }
         }
     }
+    var reviewing: Bool { ProcessInfo.processInfo.arguments.contains("--review-tour") }
+    func presentedFirstFrame() {
+        ready=true;busy=false
+        guard reviewing, active?.id=="sundrift", stops.count==3 else {return}
+        let token=generation
+        // Use the same navigation entry points as the destination controls.
+        for (time,index) in [(2.0,1),(4.5,2),(7.0,0),(10.0,1),(14.0,2),(18.0,0),
+                             (22.0,1),(26.0,2),(30.0,0),(34.0,-1),(38.0,-1)] {
+            DispatchQueue.main.asyncAfter(deadline:.now()+time) {
+                guard self.generation==token else {return}
+                if index>=0 {self.go(index)}
+                else if self.radianceEngine != nil {self.toggleSun()}
+            }
+        }
+    }
     func close() {
         generation=UUID();timer?.invalidate();timer=nil
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
+        if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
+        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
     func go(_ index:Int,animated:Bool=true) {
@@ -216,6 +267,11 @@ final class Library: ObservableObject {
         guard let dir=directory else{return}
         sequence+=1
         var p=pose;p["flight_s"]=flight
+        if radianceEngine != nil {
+            p["sun_scale"]=sunStrength
+            camera=p
+            cameraSequence=sequence
+        }
         let command:Object=["schema":"finalverse.storm-scene-context/0.3","context":"4f9d0c8e-0000-5000-8000-0000000000d4",
                     "sequence":sequence,"kind":"reality","transition":"none","quality":"high","reality":p]
         do {try JSONSerialization.data(withJSONObject:command).write(to:dir.appendingPathComponent("context.json"),options:.atomic)}

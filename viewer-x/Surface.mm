@@ -1,6 +1,12 @@
 #import "Surface.h"
 #include "../spatial-render/frame_transport.h"
 
+@protocol FVRadianceRenderer <NSObject>
+- (id)initWithDevice:(id<MTLDevice>)gpu recipe:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height error:(NSError**)error;
+- (void)move:(NSDictionary*)pose sequence:(NSUInteger)sequence;
+- (BOOL)draw:(MTKView*)view log:(NSFileHandle*)log;
+@end
+
 // The renderer owns scene evaluation. This view owns presentation and native-resolution UI.
 @implementation FVSurface {
     fvft::Consumer _consumer;
@@ -13,6 +19,18 @@
     NSFileHandle *_presentationLog;
     CFTimeInterval _blendStart;
     NSUInteger _next, _framesShown;
+}
++ (BOOL)hasRadianceEngine { return NSClassFromString(@"StormRadiance") != nil; }
++ (void)prepareRadiance:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height completion:(void (^)(id,NSString *))completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        NSError *error=nil;
+        id<FVRadianceRenderer> renderer=[NSClassFromString(@"StormRadiance") alloc];
+        renderer=[renderer initWithDevice:MTLCreateSystemDefaultDevice() recipe:recipe width:width height:height error:&error];
+        dispatch_async(dispatch_get_main_queue(),^{ completion(renderer,error.localizedDescription); });
+    });
+}
+- (void)applyPose:(NSDictionary*)pose sequence:(NSUInteger)seq {
+    [(id<FVRadianceRenderer>)self.radianceEngine move:pose sequence:seq];
 }
 - (instancetype)initWithFrame:(NSRect)rect device:(id<MTLDevice>)device {
     if ((self = [super initWithFrame:rect device:device])) {
@@ -50,6 +68,11 @@ fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)
     return self;
 }
 - (void)drawRect:(NSRect)dirty {
+    if (self.radianceEngine) {
+        if ([(id<FVRadianceRenderer>)self.radianceEngine draw:self log:_presentationLog] && ++_framesShown==1 && self.firstFrame)
+            dispatch_async(dispatch_get_main_queue(),self.firstFrame);
+        return;
+    }
     if (!_pipeline || !self.frameDirectory) return;
     if (!_consumer.attached()) {
         NSData *data = [NSData dataWithContentsOfFile:[self.frameDirectory stringByAppendingPathComponent:@"transport.json"]];

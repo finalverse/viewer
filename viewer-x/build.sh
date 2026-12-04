@@ -7,7 +7,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 xcrun clang++ -std=c++17 -mmacosx-version-min=13.0 -fobjc-arc -O2 -c Surface.mm -o "$tmp/surface.o"
-xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift "$tmp/surface.o" -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+objects=("$tmp/surface.o")
+if [[ -n "${STORM_RADIANCE_SOURCE:-}" ]]; then
+    xcrun clang++ -std=c++17 -mmacosx-version-min=13.0 -fobjc-arc -O2 -c "$STORM_RADIANCE_SOURCE/StormSurface.mm" -o "$tmp/radiance.o"
+    objects+=("$tmp/radiance.o")
+    cp "$STORM_RADIANCE_SOURCE/surface.metal" "$app/Contents/Resources/"
+fi
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"
 python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'

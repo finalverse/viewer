@@ -30,15 +30,25 @@ struct Surface: NSViewRepresentable {
     @ObservedObject var model:Library
     func makeNSView(context:Context)->FVSurface {
         let view=FVSurface(frame:.zero,device:MTLCreateSystemDefaultDevice())
+        view.radianceEngine=model.radianceEngine
         view.frameDirectory=dir.path
+        if model.reviewing {
+            DispatchQueue.main.async {
+                view.window?.level = .floating
+                view.window?.orderFrontRegardless()
+            }
+        }
         view.firstFrame={ [weak model] in
             guard model?.directory==dir else{return}
-            model?.ready=true;model?.busy=false
+            model?.presentedFirstFrame()
         }
         view.setAccessibilityLabel("Live Storm scene")
         return view
     }
-    func updateNSView(_ view:FVSurface, context:Context){view.arrivalSequence=model.arrival}
+    func updateNSView(_ view:FVSurface, context:Context){
+        view.arrivalSequence=model.arrival
+        if model.radianceEngine != nil {view.applyPose(model.camera,sequence:UInt(model.cameraSequence))}
+    }
 }
 
 struct DestinationCard:View {
@@ -135,7 +145,7 @@ struct Journey:View {
             if !model.ready {
                 VStack(spacing:12){ProgressView();Text("Opening "+item.title).font(.headline);Text("Preparing the local scene").foregroundStyle(.secondary)}
             }
-            if model.ready {
+            if model.ready && !model.reviewing {
                 Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:2).onChanged{p in
                     model.adjust(yaw:Double(p.translation.width-last.width)*0.003,pitch:Double(p.translation.height-last.height)*0.003)
                     last=p.translation
@@ -170,6 +180,10 @@ struct Journey:View {
                                 .foregroundStyle(model.station==idx ? canvas:.white)
                                 .background(model.station==idx ? accent:Color.clear,in:Capsule())}
                                 .buttonStyle(.plain).keyboardShortcut(KeyEquivalent(Character(String(idx+1))),modifiers:[])
+                        }
+                        if model.radianceEngine != nil {
+                            Button{model.toggleSun()} label:{Image(systemName:model.sunStrength>0 ? "sun.max.fill":"cloud.fill")}
+                                .keyboardShortcut("l",modifiers:[]).help("Toggle direct and bounced sunlight · L")
                         }
                         if model.onBeijingLane {
                             Button{model.walk(1.4)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
