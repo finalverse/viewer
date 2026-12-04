@@ -11,6 +11,7 @@ struct Destination: Decodable, Identifiable {
 typealias Object = [String:Any]
 
 struct Configuration: Decodable {
+    let defaultRenderSize: String?
     let renderer, media, catalog: String
     static func read() throws -> Configuration {
         let url = Bundle.main.resourceURL!.appendingPathComponent("runtime.json")
@@ -28,7 +29,25 @@ func readObject(_ file: URL) throws -> Object {
     }
     return object
 }
+enum RenderSize: String, CaseIterable {
+    case hd = "1280x720"
+    case fullHD = "1920x1080"
+    case ultraHD = "3840x2160"
+
+    var label: String {
+        switch self {
+        case .hd: return "HD · 720p"
+        case .fullHD: return "Full HD · 1080p"
+        case .ultraHD: return "4K UHD · 2160p"
+        }
+    }
+}
 final class Library: ObservableObject {
+    @Published var renderSize: RenderSize = .hd
+    func chooseRenderSize(_ size: RenderSize) {
+        renderSize = size
+        UserDefaults.standard.set(size.rawValue, forKey: "stormRenderSize")
+    }
     @Published var entries = [Destination]()
     @Published var active: Destination?
     @Published var ready = false
@@ -51,6 +70,8 @@ final class Library: ObservableObject {
         do {
             let c = try Configuration.read()
             entries = try JSONDecoder().decode([Destination].self,from:Data(contentsOf:URL(fileURLWithPath:c.catalog)))
+            let preferred = UserDefaults.standard.string(forKey: "stormRenderSize") ?? c.defaultRenderSize
+            renderSize = preferred.flatMap(RenderSize.init(rawValue:)) ?? .hd
             config=c
         } catch { message=error.localizedDescription }
     }
@@ -113,8 +134,9 @@ final class Library: ObservableObject {
         task.currentDirectoryURL=folder;task.executableURL=URL(fileURLWithPath:c.renderer)
         task.arguments=[c.media,out.path,"2000000","hidden"]
         var env=ProcessInfo.processInfo.environment
-        env["FINALVERSE_STORM_SIZE"]="1280x720"; env["FINALVERSE_STORM_QUALITY"]="high"
-        if geographic || (recipe["base"] as? Object)?["lighting_volume_sha256"] != nil {
+        env["FINALVERSE_STORM_SIZE"]=renderSize.rawValue; env["FINALVERSE_STORM_QUALITY"]="high"
+        let base = recipe["base"] as? Object
+        if geographic || base?["lighting_volume_sha256"] != nil || base?["sun_elevation_deg"] is NSNumber {
             env["FINALVERSE_STORM_SHADOWS"]="1"
         }
         task.environment=env

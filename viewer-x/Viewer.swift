@@ -75,6 +75,15 @@ struct Home:View {
                 Spacer()
                 HStack(spacing:6){Image(systemName:"magnifyingglass");TextField("Find a destination",text:$query).textFieldStyle(.plain)}
                     .padding(.vertical,7).padding(.horizontal,11).frame(width:190).background(.white.opacity(0.06),in:Capsule())
+                Menu {
+                    Picker("Render resolution", selection: Binding(get: { model.renderSize }, set: model.chooseRenderSize)) {
+                        ForEach(RenderSize.allCases, id: \.self) { size in
+                            Text(size.label).tag(size)
+                        }
+                    }
+                } label: {
+                    Text(model.renderSize.label).font(.system(size:12, weight:.medium))
+                }.fixedSize().help("Render resolution for the next destination")
                 Button{storage=true;model.manage("status")} label:{Image(systemName:"externaldrive")}.buttonStyle(.plain).padding(.leading,12).help("Manage local storage").accessibilityLabel("Manage local storage")
             }.padding(.horizontal,30).frame(height:58)
             Divider()
