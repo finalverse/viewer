@@ -64,6 +64,61 @@ final class Library: ObservableObject {
     private(set) var camera = Object()
     @Published private(set) var cameraSequence = 0
     @Published private(set) var sunStrength = 1.0
+    @Published var photonState=1
+    @Published var partitionClosed=false
+    @Published var lampOffset=0.0
+    @Published var refine=false
+    func lighting(_ state:Int){photonState=state;send(flight:0)}
+    @Published var blueWall=false
+    @Published var component=0
+    @Published var lampPower=1.0
+    func changeWall(){blueWall.toggle();send(flight:0)}
+    func showComponent(_ i:Int){component=i;send(flight:0)}
+    func dim(){lampPower = lampPower==1 ? 0.25 : lampPower>0 ? 0 : 1;send(flight:0)}
+    func moveLamp(){lampOffset = lampOffset==0 ? -1.0 : 0;send(flight:0)}
+    func slidePartition(){partitionClosed.toggle();send(flight:0)}
+    func toggleRefinement(){refine.toggle();send(flight:0)}
+    @Published private(set) var film:NSImage?
+    @Published private(set) var renderingFilm=false
+    private var filmTask:Process?
+    private func cancelFilm(){
+        if filmTask?.isRunning==true {filmTask?.terminate()}
+        filmTask=nil;film=nil;renderingFilm=false
+    }
+    func cinematic(){
+        if renderingFilm || film != nil {cancelFilm();return}
+        guard let scene=scene, let executable=Bundle.main.url(forAuxiliaryExecutable:"storm-renderlab") else{return}
+        let source=scene.deletingLastPathComponent().appendingPathComponent("reference")
+        let temp=FileManager.default.temporaryDirectory.appendingPathComponent("photon-"+UUID().uuidString)
+        let output=temp.appendingPathComponent("film.png")
+        do {
+            try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:false)
+            var spec=try readObject(source.appendingPathComponent("scene.json"))
+            spec["camera"]=pose
+            spec["partition_closed"]=partitionClosed
+            if var lamp=spec["photon_lamp_xyz_intensity"] as? [Double],lamp.count==4 {
+                lamp[2]+=lampOffset;spec["photon_lamp_xyz_intensity"]=lamp
+            }
+            for file in ["vertices","indices","faces","materials","textures","sky","surface_maps","tangents"]{
+                try FileManager.default.createSymbolicLink(at:temp.appendingPathComponent(file),withDestinationURL:source.appendingPathComponent(file))
+            }
+            try JSONSerialization.data(withJSONObject:spec).write(to:temp.appendingPathComponent("scene.json"))
+            let task=Process();task.executableURL=executable
+            let size=renderSize.rawValue.components(separatedBy:"x")
+            task.arguments=[temp.path,output.path]+size+["48","6","0","0","1","oidn",String(photonState)]
+            task.terminationHandler={ process in
+                let data=try? Data(contentsOf:output)
+                try? FileManager.default.removeItem(at:temp)
+                DispatchQueue.main.async {
+                    guard self.filmTask===process else{return}
+                    self.filmTask=nil;self.renderingFilm=false
+                    if let data=data {self.film=NSImage(data:data)}
+                    else {self.message="The cinematic render could not finish."}
+                }
+            }
+            try task.run();filmTask=task;renderingFilm=true
+        } catch {try? FileManager.default.removeItem(at:temp);message=error.localizedDescription}
+    }
     func toggleSun() {
         sunStrength = sunStrength == 1 ? 0 : 1
         send(flight:0)
@@ -125,6 +180,7 @@ final class Library: ObservableObject {
     }
     func open(_ item:Destination) {
         close()
+        if item.id=="photon-lab" {photonState=4}
         let token=generation
         active=item; busy=true
         manage("open",["--pack",item.id]) { state in
@@ -206,6 +262,44 @@ final class Library: ObservableObject {
     var reviewing: Bool { ProcessInfo.processInfo.arguments.contains("--review-tour") }
     func presentedFirstFrame() {
         ready=true;busy=false
+        if reviewing && active?.id=="photon-lab" {
+            let token=generation
+            for i in 1...9 {
+                DispatchQueue.main.asyncAfter(deadline:.now()+Double(i)*2) {
+                    guard self.generation==token else{return}
+                    switch i {
+                    case 1:self.showComponent(1)
+                    case 2:self.showComponent(2)
+                    case 3:self.moveLamp()
+                    case 4:self.slidePartition()
+                    case 5:self.changeWall()
+                    case 6,7:self.dim()
+                    case 8:self.showComponent(0)
+                    default:self.dim()
+                    }
+                }
+            }
+            return
+        }
+        if reviewing && active?.id=="fireplace" {
+            let token=generation
+            for i in 1...10 {
+                DispatchQueue.main.asyncAfter(deadline:.now()+Double(i)*2) {
+                    guard self.generation==token else{return}
+                    switch i {
+                    case 1,2,9:self.walk(0.24)
+                    case 3:self.slidePartition()
+                    case 4:self.lighting(2)
+                    case 5:self.lighting(3)
+                    case 6:self.lighting(4)
+                    case 7:self.moveLamp()
+                    case 8:self.toggleRefinement()
+                    default:self.adjust(yaw:0.12)
+                    }
+                }
+            }
+            return
+        }
         guard reviewing, active?.id=="sundrift", stops.count==3 else {return}
         let token=generation
         // Use the same navigation entry points as the destination controls.
@@ -213,17 +307,22 @@ final class Library: ObservableObject {
                              (22.0,1),(26.0,2),(30.0,0),(34.0,-1),(38.0,-1)] {
             DispatchQueue.main.asyncAfter(deadline:.now()+time) {
                 guard self.generation==token else {return}
-                if index>=0 {self.go(index)}
+                if index>=0 {
+                    if time==10 {self.photonState=3}
+                    if time==18 {self.photonState=1}
+                    self.go(index)
+                }
                 else if self.radianceEngine != nil {self.toggleSun()}
             }
         }
     }
     func close() {
+        cancelFilm()
         generation=UUID();timer?.invalidate();timer=nil
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
-        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1
+        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
     func go(_ index:Int,animated:Bool=true) {
@@ -248,11 +347,16 @@ final class Library: ObservableObject {
     }
     var onBeijingLane: Bool { geographic && station==3 && ["earth","beijing"].contains(active?.id ?? "") }
     func walk(_ distance:Double) {
-        guard ready, onBeijingLane, var eye=pose["eye"] as? [Double] else{return}
+        guard ready, (onBeijingLane || active?.id=="fireplace"), var eye=pose["eye"] as? [Double] else{return}
         let yaw=pose["yaw"] as? Double ?? 0
         // Keep the visitor on the registered principal pedestrian lane.
+        if active?.id=="fireplace" {
+            eye[0]=min(4.95,max(-0.35,eye[0]-sin(yaw)*distance))
+            eye[2]=min(0.45,max(-3.48,eye[2]-cos(yaw)*distance))
+        } else {
         eye[0]=min(203,max(198,eye[0]-sin(yaw)*distance))
         eye[2]=min(-115,max(-312,eye[2]-cos(yaw)*distance))
+        }
         pose["eye"]=eye
         send(flight:0)
     }
@@ -265,9 +369,15 @@ final class Library: ObservableObject {
     }
     private func send(flight:Double) {
         guard let dir=directory else{return}
+        cancelFilm()
         sequence+=1
         var p=pose;p["flight_s"]=flight
         if radianceEngine != nil {
+            p["blue_wall"]=blueWall;p["lamp_power"]=lampPower;p["light_component"]=component
+            p["photon_state"]=photonState
+            p["lamp_offset"]=lampOffset
+            p["partition_closed"]=partitionClosed
+            p["photon_refine"]=refine
             p["sun_scale"]=sunStrength
             camera=p
             cameraSequence=sequence

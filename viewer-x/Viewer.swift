@@ -142,6 +142,7 @@ struct Journey:View {
         ZStack{
             canvas
             if let d=model.directory{Surface(dir:d,model:model).id(d).accessibilityLabel("Storm viewport")}
+            if let film=model.film {Image(nsImage:film).resizable().scaledToFit().accessibilityLabel("Cinematic render")}
             if !model.ready {
                 VStack(spacing:12){ProgressView();Text("Opening "+item.title).font(.headline);Text("Preparing the local scene").foregroundStyle(.secondary)}
             }
@@ -185,9 +186,29 @@ struct Journey:View {
                             Button{model.toggleSun()} label:{Image(systemName:model.sunStrength>0 ? "sun.max.fill":"cloud.fill")}
                                 .keyboardShortcut("l",modifiers:[]).help("Toggle direct and bounced sunlight · L")
                         }
-                        if model.onBeijingLane {
-                            Button{model.walk(1.4)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
-                            Button{model.walk(-1.4)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
+                        if model.radianceEngine != nil {
+                            Menu(["Morning","Overcast","Golden hour","Night"][model.photonState-1]){
+                                ForEach(1...4,id:\.self){ i in
+                                    Button(["Morning","Overcast","Golden hour","Night"][i-1]){model.lighting(i)}
+                                }
+                            }.fixedSize()
+                            if model.active?.id=="photon-lab" {
+                                Button("Wall"){model.changeWall()};Button("Move lamp"){model.moveLamp()}
+                                Button("Power"){model.dim()};Button("Shutter"){model.slidePartition()}
+                                Menu(["Combined","Direct","Indirect"][model.component]) {
+                                    ForEach(0..<3,id:\.self){i in Button(["Combined","Direct","Indirect"][i]){model.showComponent(i)}}
+                                }
+                            }
+                            if model.active?.id=="fireplace" {
+                                Button(model.renderingFilm ? "Cancel render" : model.film != nil ? "Back to live" : "Cinematic"){model.cinematic()}.keyboardShortcut("c",modifiers:[])
+                                Button("Shutter"){model.slidePartition()}
+                                if model.photonState==4 {Button("Move lamp"){model.moveLamp()}}
+                                Button(model.refine ? "Interactive" : "Refine"){model.toggleRefinement()}
+                            }
+                        }
+                        if model.onBeijingLane || model.active?.id=="fireplace" {
+                            Button{model.walk(model.onBeijingLane ? 1.4 : 0.24)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
+                            Button{model.walk(model.onBeijingLane ? -1.4 : -0.24)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
                         }
                         Divider().frame(height:19)
                         Button{model.adjust(zoom:-5)}label:{Image(systemName:"plus.magnifyingglass")}.buttonStyle(.plain).help("Zoom in")
