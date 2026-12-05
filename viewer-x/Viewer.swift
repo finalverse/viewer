@@ -78,6 +78,8 @@ struct Home:View {
     @ObservedObject var model:Library
     @Binding var storage:Bool
     @State private var query=""
+    @AppStorage("stormLocalReflections") private var localReflections = false
+    private let supportsLocalReflections = MTLCreateSystemDefaultDevice()?.supportsRaytracingFromRender == true
     var body:some View {
         VStack(spacing:0){
             HStack {
@@ -91,9 +93,14 @@ struct Home:View {
                             Text(size.label).tag(size)
                         }
                     }
+                    if supportsLocalReflections {
+                        Divider()
+                        Toggle("Ray-trace polished room surfaces", isOn: $localReflections)
+                            .help("Higher-quality indoor reflections, with a higher GPU cost")
+                    }
                 } label: {
                     Text(model.renderSize.label).font(.system(size:12, weight:.medium))
-                }.fixedSize().help("Render resolution for the next destination")
+                }.fixedSize().accessibilityLabel("Rendering settings").help("Rendering settings for the next destination")
                 Button{storage=true;model.manage("status")} label:{Image(systemName:"externaldrive")}.buttonStyle(.plain).padding(.leading,12).help("Manage local storage").accessibilityLabel("Manage local storage")
             }.padding(.horizontal,30).frame(height:58)
             Divider()
