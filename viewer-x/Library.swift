@@ -355,6 +355,26 @@ final class Library: ObservableObject {
         pose["eye"]=eye
         send(flight:0)
     }
+    var captureBounds: ([Double], [Double])? {
+        guard let reps = recipe["representations"] as? [Object],
+              reps.contains(where: { $0["type"] as? String == "gaussian-splat" }),
+              let bounds = recipe["walk_bounds"] as? Object,
+              let low = bounds["min"] as? [Double], let high = bounds["max"] as? [Double],
+              low.count == 3, high.count == 3,
+              (0..<3).allSatisfy({ low[$0].isFinite && high[$0].isFinite && low[$0] < high[$0] })
+        else { return nil }
+        return (low, high)
+    }
+
+    func moveCapture(forward: Double = 0, right: Double = 0, up: Double = 0) {
+        guard ready, let (low, high) = captureBounds, var eye = pose["eye"] as? [Double],
+              eye.count == 3 else { return }
+        let yaw = pose["yaw"] as? Double ?? 0
+        let delta = [right*cos(yaw)-forward*sin(yaw), up, -right*sin(yaw)-forward*cos(yaw)]
+        for axis in 0..<3 { eye[axis] = min(high[axis], max(low[axis], eye[axis]+delta[axis])) }
+        pose["eye"] = eye
+        send(flight: 0)
+    }
     var isInterior: Bool { ["fireplace","habitat"].contains(active?.id ?? "") }
     var hasRoomShutter: Bool { isInterior && recipe["apex_habitat"] as? Bool != true }
     var hasReferenceFiles: Bool { scene.map {FileManager.default.fileExists(atPath:$0.deletingLastPathComponent().appendingPathComponent("reference/scene.json").path)} ?? false }
@@ -387,6 +407,16 @@ final class Library: ObservableObject {
                     case 12:self.changeWall()
                     default:self.slidePartition()
                     }
+                }
+            }
+            return
+        }
+        if reviewing && captureBounds != nil {
+            let token = generation
+            for frame in 1...120 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2 + Double(frame)/12) {
+                    guard self.generation == token else { return }
+                    self.moveCapture(forward: 0.009, right: frame < 60 ? 0.004 : -0.004)
                 }
             }
             return
@@ -480,6 +510,7 @@ final class Library: ObservableObject {
     }
     var onBeijingLane: Bool { geographic && station==3 && ["earth","beijing"].contains(active?.id ?? "") }
     func walk(_ distance:Double) {
+        if captureBounds != nil { moveCapture(forward: distance); return }
         guard ready, (onBeijingLane || isInterior || flyable || active?.id=="heritage"), var eye=pose["eye"] as? [Double] else{return}
         let yaw=pose["yaw"] as? Double ?? 0
         // Keep the visitor on the registered principal pedestrian lane.

@@ -227,11 +227,17 @@ struct Journey:View {
                         if model.onBeijingLane, let street=model.entries.first(where:{$0.id=="heritage"}) {
                             Button(model.preparingStreet ? "Preparing street…" : "Enter courtyard walk"){model.enterStreet(street)}.disabled(model.preparingStreet)
                         }
+                        if model.captureBounds != nil {
+                            Button { model.moveCapture(right: -0.2) } label: { Image(systemName:"arrow.left") }.keyboardShortcut("a",modifiers:[]).help("Move left · A")
+                            Button { model.moveCapture(right: 0.2) } label: { Image(systemName:"arrow.right") }.keyboardShortcut("d",modifiers:[]).help("Move right · D")
+                            Button { model.moveCapture(up: 0.2) } label: { Image(systemName:"arrow.up") }.keyboardShortcut("e",modifiers:[]).help("Rise · E")
+                            Button { model.moveCapture(up: -0.2) } label: { Image(systemName:"arrow.down") }.keyboardShortcut("q",modifiers:[]).help("Lower · Q")
+                        }
                         if model.flyable {
                             Button{model.climb(2)} label:{Image(systemName:"arrow.up")}.help("Climb")
                             Button{model.climb(-2)} label:{Image(systemName:"arrow.down")}.help("Descend")
                         }
-                        if model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
+                        if model.captureBounds != nil || model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
                             Button{model.walk((model.onBeijingLane || model.flyable) ? 1.4 : 0.24)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
                             Button{model.walk((model.onBeijingLane || model.flyable) ? -1.4 : -0.24)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
                         }
