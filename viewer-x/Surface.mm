@@ -5,6 +5,8 @@
 - (id)initWithDevice:(id<MTLDevice>)gpu recipe:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height error:(NSError**)error;
 - (void)move:(NSDictionary*)pose sequence:(NSUInteger)sequence;
 - (BOOL)draw:(MTKView*)view log:(NSFileHandle*)log;
+@optional
+- (void)notifyFirstPresentation:(void (^)(void))callback;
 @end
 
 // The renderer owns scene evaluation. This view owns presentation and native-resolution UI.
@@ -28,6 +30,17 @@
         renderer=[renderer initWithDevice:MTLCreateSystemDefaultDevice() recipe:recipe width:width height:height error:&error];
         dispatch_async(dispatch_get_main_queue(),^{ completion(renderer,error.localizedDescription); });
     });
+}
+- (void)setRadianceEngine:(id)engine {
+    if(engine==_radianceEngine)return;
+    _radianceEngine=engine;_framesShown=0;
+    if([engine respondsToSelector:@selector(notifyFirstPresentation:)]){
+        __weak FVSurface *weakSelf=self;
+        [(id<FVRadianceRenderer>)engine notifyFirstPresentation:^{
+            FVSurface *view=weakSelf;
+            if(view.firstFrame)view.firstFrame();
+        }];
+    }
 }
 - (void)applyPose:(NSDictionary*)pose sequence:(NSUInteger)seq {
     [(id<FVRadianceRenderer>)self.radianceEngine move:pose sequence:seq];
@@ -69,7 +82,7 @@ fragment float4 display(Point in [[stage_in]], texture2d<float> tex [[texture(0)
 }
 - (void)drawRect:(NSRect)dirty {
     if (self.radianceEngine) {
-        if ([(id<FVRadianceRenderer>)self.radianceEngine draw:self log:_presentationLog] && ++_framesShown==1 && self.firstFrame)
+        if ([(id<FVRadianceRenderer>)self.radianceEngine draw:self log:_presentationLog] && ++_framesShown==1 && self.firstFrame && ![self.radianceEngine respondsToSelector:@selector(notifyFirstPresentation:)])
             dispatch_async(dispatch_get_main_queue(),self.firstFrame);
         return;
     }

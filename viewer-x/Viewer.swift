@@ -38,14 +38,16 @@ struct Surface: NSViewRepresentable {
                 view.window?.orderFrontRegardless()
             }
         }
+        let surfaceID=model.surfaceID
         view.firstFrame={ [weak model] in
-            guard model?.directory==dir else{return}
-            model?.presentedFirstFrame()
+            guard let model, model.surfaceID==surfaceID, model.active != nil else{return}
+            model.presentedFirstFrame()
         }
         view.setAccessibilityLabel("Live Storm scene")
         return view
     }
     func updateNSView(_ view:FVSurface, context:Context){
+        view.radianceEngine=model.radianceEngine
         view.arrivalSequence=model.arrival
         if model.radianceEngine != nil {view.applyPose(model.camera,sequence:UInt(model.cameraSequence))}
     }
@@ -148,7 +150,7 @@ struct Journey:View {
     var body:some View{
         ZStack{
             canvas
-            if let d=model.directory{Surface(dir:d,model:model).id(d).accessibilityLabel("Storm viewport")}
+            if let d=model.directory{Surface(dir:d,model:model).id(model.surfaceID).accessibilityLabel("Storm viewport")}
             if let film=model.film {Image(nsImage:film).resizable().scaledToFit().accessibilityLabel("Cinematic render")}
             if !model.ready {
                 VStack(spacing:12){ProgressView();Text("Opening "+item.title).font(.headline);Text("Preparing the local scene").foregroundStyle(.secondary)}
@@ -219,8 +221,11 @@ struct Journey:View {
                                 Button(model.refine ? "Interactive" : "Refine"){model.toggleRefinement()}
                             }
                         }
+                        if model.active?.id=="earth", model.station==0,let street=model.entries.first(where:{$0.id=="heritage"}){
+                            Button("Fly to Nanluoguxiang"){model.flyToStreet(street)}
+                        }
                         if model.onBeijingLane, let street=model.entries.first(where:{$0.id=="heritage"}) {
-                            Button("Enter Elm Lane"){model.open(street)}
+                            Button(model.preparingStreet ? "Preparing street…" : "Enter courtyard walk"){model.enterStreet(street)}.disabled(model.preparingStreet)
                         }
                         if model.flyable {
                             Button{model.climb(2)} label:{Image(systemName:"arrow.up")}.help("Climb")

@@ -134,6 +134,12 @@ final class Library: ObservableObject {
     private var sequence = 0
     private var pose: Object = [:]
     private var generation = UUID()
+    private(set) var surfaceID=UUID()
+    @Published private(set) var preparingStreet=false
+    private var handoffTimer:Timer?
+    private var retiring:Process?
+    private var atlasReview:Bool { ProcessInfo.processInfo.arguments.contains("--atlas-tour") }
+
     init() {
         do {
             let c = try Configuration.read()
@@ -180,7 +186,7 @@ final class Library: ObservableObject {
                 guard task.terminationStatus==0 else {throw LibraryError.message(String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines))}
                 let result=try JSONSerialization.jsonObject(with:data) as? Object ?? [:]
                 DispatchQueue.main.async {if result["items"] != nil { self.storage=result }; done(result)}
-            } catch {DispatchQueue.main.async {self.busy=false;self.message=error.localizedDescription}}
+            } catch {DispatchQueue.main.async {self.busy=false;self.preparingStreet=false;self.message=error.localizedDescription}}
         }
     }
     func open(_ item:Destination) {
@@ -191,6 +197,84 @@ final class Library: ObservableObject {
         manage("open",["--pack",item.id]) { state in
             guard self.generation==token, let path=state["scene"] as? String else{return}
             do {try self.launch(URL(fileURLWithPath:path),item:item)} catch {self.message=error.localizedDescription;self.close()}
+        }
+    }
+    func flyToStreet(_ item:Destination) {
+        guard geographic,ready,active?.id=="earth",let scene else{return}
+        let token=generation
+        var expected=sequence
+        var asia=pose
+        asia.removeValue(forKey:"eye");asia["geodetic"]=[107.0,37.0,1800000.0]
+        asia["scene"]=scene.path;asia["yaw"]=0.0;asia["pitch"] = -1.40
+        pose=asia;send(flight:3);expected=sequence
+        for (i,t) in [(1,4.0),(2,10.0),(3,16.0)]{
+            DispatchQueue.main.asyncAfter(deadline:.now()+t){
+                guard token==self.generation,expected==self.sequence else{return}
+                self.go(i,duration:4);expected=self.sequence
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+22){
+            if token==self.generation && expected==self.sequence {self.enterStreet(item)}
+        }
+    }
+    // The geographic renderer keeps presenting while the destination is admitted.
+    // The authored lane uses a metre-scale east/up/south frame at its registered origin.
+    func enterStreet(_ item:Destination) {
+        guard onBeijingLane, !preparingStreet, let parent=directory else{return}
+        let token=generation
+        preparingStreet=true
+        manage("open",["--pack",item.id]) { result in
+            guard token==self.generation, self.onBeijingLane, let path=result["scene"] as? String else {self.preparingStreet=false;return}
+            do {
+                let url=URL(fileURLWithPath:path), next=try readObject(url)
+                let def=try readObject(url.deletingLastPathComponent().appendingPathComponent("definition.json"))
+                guard let frame=(def["frames"] as? [Object])?.first, frame["axes"] as? String=="east,up,south",
+                      frame["units"] as? String=="metre",let anchor=frame["anchor"] as? [Double],anchor.count==2,
+                      let start=next["start"] as? Object,let eye=start["eye"] as? [Double],eye.count==3,
+                      let parentAnchor=(self.recipe["planet"] as? Object)?["anchor"] as? [Double],parentAnchor.count==2,
+                      abs(anchor[0]-parentAnchor[0])<0.05,abs(anchor[1]-parentAnchor[1])<0.05,
+                      abs(anchor[1])<85,eye.allSatisfy({$0.isFinite && abs($0)<500}) else {
+                    throw LibraryError.message("The street has no matching geographic registration.")
+                }
+                let latitude=anchor[1]*Double.pi/180
+                let lon=anchor[0]+eye[0]/(111320*cos(latitude)),lat=anchor[1]-eye[2]/111035
+                // The pack records a local ground plane. Use the planetary terrain at the entrance.
+                let terrain=try readObject(parent.appendingPathComponent("planet-status.json"))
+                guard let ground=terrain["ground_m"] as? Double else{throw LibraryError.message("Waiting for terrain elevation.")}
+                var approach=start
+                approach.removeValue(forKey:"title");approach.removeValue(forKey:"eye")
+                approach["geodetic"]=[lon,lat,ground+eye[1]];approach["scene"]=self.scene?.path
+                self.pose=approach;self.send(flight:2)
+                let sequence=self.sequence
+                let size=self.renderSize.rawValue.split(separator:"x").compactMap { UInt($0) }
+                FVSurface.prepareRadiance(path,width:size[0],height:size[1]) { engine,reason in
+                    guard token==self.generation else{return}
+                    guard let engine else{self.preparingStreet=false;self.message=reason;return}
+                    let deadline=Date().addingTimeInterval(15)
+                    self.handoffTimer=Timer.scheduledTimer(withTimeInterval:0.15,repeats:true) { timer in
+                        guard token==self.generation,sequence==self.sequence,Date()<deadline else{
+                            self.preparingStreet=false;timer.invalidate();return
+                        }
+                        guard let state=try? readObject(parent.appendingPathComponent("planet-status.json")),
+                              let x=state["lon"] as? Double,let y=state["lat"] as? Double,
+                              let height=state["altitude_m"] as? Double,abs(height-ground-eye[1])<3,
+                              hypot((x-lon)*111320*cos(latitude),(y-lat)*111035)<2 else{return}
+                        do {
+                            let folder=FileManager.default.temporaryDirectory.appendingPathComponent("fv-viewer-"+UUID().uuidString)
+                            let output=folder.appendingPathComponent("frames")
+                            try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+                            let status:Object=["backend":"Storm Radiance Metal","title":item.title,"approach":state,
+                                               "street_anchor":anchor,"width":size[0],"height":size[1]]
+                            try JSONSerialization.data(withJSONObject:status).write(to:output.appendingPathComponent("reality-status.json"),options:.atomic)
+                            self.generation=UUID();self.retiring=self.process;self.process=nil
+                            self.root=folder;self.active=item;self.recipe=next;self.scene=url
+                            self.radianceEngine=engine as AnyObject;self.directory=output
+                            self.sequence=0;self.go(0,animated:false)
+                        } catch {self.message=error.localizedDescription}
+                        self.preparingStreet=false;timer.invalidate()
+                    }
+                }
+            } catch {self.preparingStreet=false;self.message=error.localizedDescription}
         }
     }
     private func launch(_ url:URL,item:Destination) throws {
@@ -273,10 +357,17 @@ final class Library: ObservableObject {
     }
     var isInterior: Bool { ["fireplace","habitat"].contains(active?.id ?? "") }
     var hasRoomShutter: Bool { isInterior && recipe["apex_habitat"] as? Bool != true }
-    var hasReferenceFiles: Bool { recipe["apex_heritage"] as? Bool != true }
+    var hasReferenceFiles: Bool { scene.map {FileManager.default.fileExists(atPath:$0.deletingLastPathComponent().appendingPathComponent("reference/scene.json").path)} ?? false }
     var reviewing: Bool { ProcessInfo.processInfo.arguments.contains("--review-tour") }
     func presentedFirstFrame() {
+        if retiring?.isRunning==true {retiring?.terminate()}
+        retiring=nil
         ready=true;busy=false
+        if reviewing && atlasReview && active?.id=="earth",let street=entries.first(where:{$0.id=="heritage"}){
+            let token=generation
+            DispatchQueue.main.asyncAfter(deadline:.now()+3){if self.generation==token {self.flyToStreet(street)}}
+            return
+        }
         if reviewing && active?.id=="photon-lab" {
             let token=generation
             for i in 1...13 {
@@ -358,6 +449,8 @@ final class Library: ObservableObject {
     }
     func close() {
         cancelFilm()
+        surfaceID=UUID();preparingStreet=false;handoffTimer?.invalidate();handoffTimer=nil
+        if retiring?.isRunning==true {retiring?.terminate()};retiring=nil
         generation=UUID();timer?.invalidate();timer=nil
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
