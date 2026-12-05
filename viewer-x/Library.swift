@@ -264,6 +264,14 @@ final class Library: ObservableObject {
             }
         }
     }
+    var flyable: Bool { ["eden","elysium"].contains(active?.id ?? "") }
+    func climb(_ metres:Double) {
+        guard ready,flyable,var eye=pose["eye"] as? [Double] else{return}
+        eye[1]=min(90,max(0.8,eye[1]+metres))
+        pose["eye"]=eye
+        send(flight:0)
+    }
+    var isInterior: Bool { ["fireplace","habitat"].contains(active?.id ?? "") }
     var reviewing: Bool { ProcessInfo.processInfo.arguments.contains("--review-tour") }
     func presentedFirstFrame() {
         ready=true;busy=false
@@ -290,7 +298,7 @@ final class Library: ObservableObject {
             }
             return
         }
-        if reviewing && active?.id=="fireplace" {
+        if reviewing && isInterior {
             let token=generation
             for i in 1...10 {
                 DispatchQueue.main.asyncAfter(deadline:.now()+Double(i)*2) {
@@ -305,6 +313,27 @@ final class Library: ObservableObject {
                     case 8:self.toggleRefinement()
                     default:self.adjust(yaw:0.12)
                     }
+                }
+            }
+            return
+        }
+        if reviewing && flyable && stops.count==4 {
+            let token=generation
+            for i in 1...3 {
+                DispatchQueue.main.asyncAfter(deadline:.now()+Double(i)*6) {
+                    guard self.generation==token else{return}
+                    self.go(i,duration:4)
+                }
+            }
+            return
+        }
+        if reviewing && active?.id=="heritage" && stops.count==6 {
+            let token=generation
+            let itinerary=[1,2,3,4,3,2,5,0]
+            for (step,index) in itinerary.enumerated() {
+                DispatchQueue.main.asyncAfter(deadline:.now()+5+Double(step)*8) {
+                    guard self.generation==token else{return}
+                    self.go(index,duration:6)
                 }
             }
             return
@@ -334,7 +363,7 @@ final class Library: ObservableObject {
         radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
-    func go(_ index:Int,animated:Bool=true) {
+    func go(_ index:Int,animated:Bool=true,duration:Double=1.8) {
         guard let scene=scene, stops.indices.contains(index) else{return}
         station=index
         var p=recipe["start"] as? Object ?? [:]
@@ -352,16 +381,28 @@ final class Library: ObservableObject {
         else if index==1 {p["eye"]=[18.0,6.0,48.0];p["yaw"]=0.3;p["pitch"]=0.03}
         p["scene"]=scene.path; pose=p
         arrival = UInt64(sequence + 1)
-        send(flight:animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.8:0)
+        send(flight:animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? duration:0)
     }
     var onBeijingLane: Bool { geographic && station==3 && ["earth","beijing"].contains(active?.id ?? "") }
     func walk(_ distance:Double) {
-        guard ready, (onBeijingLane || active?.id=="fireplace"), var eye=pose["eye"] as? [Double] else{return}
+        guard ready, (onBeijingLane || isInterior || flyable || active?.id=="heritage"), var eye=pose["eye"] as? [Double] else{return}
         let yaw=pose["yaw"] as? Double ?? 0
         // Keep the visitor on the registered principal pedestrian lane.
-        if active?.id=="fireplace" {
+        if isInterior {
             eye[0]=min(4.95,max(-0.35,eye[0]-sin(yaw)*distance))
             eye[2]=min(0.45,max(-3.48,eye[2]-cos(yaw)*distance))
+        } else if flyable {
+            eye[0]=min(95,max(-95,eye[0]-sin(yaw)*distance))
+            eye[2]=min(25,max(-160,eye[2]-cos(yaw)*distance))
+        } else if active?.id=="heritage" {
+            let z=min(0,max(-85,eye[2]-cos(yaw)*distance))
+            let center=z*0.0308
+            let inGate=abs(z+18.2)<0.88
+            let inCourt=eye[0]>center+4.85 && abs(z+18.2)<3.85
+            let x=eye[0]-sin(yaw)*distance
+            if abs(x-center)<=3.95 || ((inGate || inCourt) && x>=center && x<center+9.9) {
+                eye[0]=x;eye[2]=z
+            }
         } else {
         eye[0]=min(203,max(198,eye[0]-sin(yaw)*distance))
         eye[2]=min(-115,max(-312,eye[2]-cos(yaw)*distance))

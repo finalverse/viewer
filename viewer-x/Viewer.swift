@@ -168,6 +168,9 @@ struct Journey:View {
                             if let core=item.zones["core"]{Text("Core · "+core)}
                             if let halo=item.zones["halo"]{Text("Halo · "+halo)}
                             if let frontier=item.zones["frontier"]{Text("Frontier · "+frontier)}
+                            if item.id=="heritage" {
+                                Text("Nanluoguxiang pedestrian way 49226622 · OpenStreetMap, OpenFreeMap and Overture. Street alignment and context footprints come from map data. Gates, paving, trees and furnishings are generated.").foregroundStyle(.secondary)
+                            }
                             if model.geographic { Text("NASA Blue Marble · Copernicus Sentinel-2 · Terrain Tiles · Overture. Building heights and façades are illustrative.").foregroundStyle(.secondary)}
                             Button("Show installed source files"){if let src=model.storage["scene"] as? String {NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:src)])}}
                         }.padding(18).frame(width:315,alignment:.leading).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))
@@ -200,16 +203,25 @@ struct Journey:View {
                                     ForEach(0..<3,id:\.self){i in Button(["Combined","Direct","Indirect"][i]){model.showComponent(i)}}
                                 }
                             }
-                            if model.active?.id=="fireplace" {
+                            if model.isInterior || item.id=="heritage" {
                                 Button(model.renderingFilm ? "Cancel render" : model.film != nil ? "Back to live" : "Cinematic"){model.cinematic()}.keyboardShortcut("c",modifiers:[])
+                            }
+                            if model.isInterior {
                                 Button("Shutter"){model.slidePartition()}
                                 if model.photonState==4 {Button("Move lamp"){model.moveLamp()}}
                                 Button(model.refine ? "Interactive" : "Refine"){model.toggleRefinement()}
                             }
                         }
-                        if model.onBeijingLane || model.active?.id=="fireplace" {
-                            Button{model.walk(model.onBeijingLane ? 1.4 : 0.24)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
-                            Button{model.walk(model.onBeijingLane ? -1.4 : -0.24)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
+                        if model.onBeijingLane, let street=model.entries.first(where:{$0.id=="heritage"}) {
+                            Button("Enter Elm Lane"){model.open(street)}
+                        }
+                        if model.flyable {
+                            Button{model.climb(2)} label:{Image(systemName:"arrow.up")}.help("Climb")
+                            Button{model.climb(-2)} label:{Image(systemName:"arrow.down")}.help("Descend")
+                        }
+                        if model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
+                            Button{model.walk((model.onBeijingLane || model.flyable) ? 1.4 : 0.24)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
+                            Button{model.walk((model.onBeijingLane || model.flyable) ? -1.4 : -0.24)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
                         }
                         Divider().frame(height:19)
                         Button{model.adjust(zoom:-5)}label:{Image(systemName:"plus.magnifyingglass")}.buttonStyle(.plain).help("Zoom in")
