@@ -272,6 +272,8 @@ final class Library: ObservableObject {
         send(flight:0)
     }
     var isInterior: Bool { ["fireplace","habitat"].contains(active?.id ?? "") }
+    var hasRoomShutter: Bool { isInterior && recipe["apex_habitat"] as? Bool != true }
+    var hasReferenceFiles: Bool { recipe["apex_heritage"] as? Bool != true }
     var reviewing: Bool { ProcessInfo.processInfo.arguments.contains("--review-tour") }
     func presentedFirstFrame() {
         ready=true;busy=false
@@ -305,7 +307,7 @@ final class Library: ObservableObject {
                     guard self.generation==token else{return}
                     switch i {
                     case 1,2,9:self.walk(0.24)
-                    case 3:self.slidePartition()
+                    case 3:if self.hasRoomShutter { self.slidePartition() } else { self.go(1) }
                     case 4:self.lighting(2)
                     case 5:self.lighting(3)
                     case 6:self.lighting(4)
@@ -389,8 +391,14 @@ final class Library: ObservableObject {
         let yaw=pose["yaw"] as? Double ?? 0
         // Keep the visitor on the registered principal pedestrian lane.
         if isInterior {
-            eye[0]=min(4.95,max(-0.35,eye[0]-sin(yaw)*distance))
-            eye[2]=min(0.45,max(-3.48,eye[2]-cos(yaw)*distance))
+            let bounds = recipe["walk_bounds_xz"] as? [Double]
+            let valid = bounds.flatMap { b -> [Double]? in
+                guard b.count == 4, b.allSatisfy({ $0.isFinite }),
+                      b[0] < b[2], b[1] < b[3] else { return nil }
+                return b
+            } ?? [-0.35, -3.48, 4.95, 0.45]
+            eye[0]=min(valid[2],max(valid[0],eye[0]-sin(yaw)*distance))
+            eye[2]=min(valid[3],max(valid[1],eye[2]-cos(yaw)*distance))
         } else if flyable {
             eye[0]=min(95,max(-95,eye[0]-sin(yaw)*distance))
             eye[2]=min(25,max(-160,eye[2]-cos(yaw)*distance))

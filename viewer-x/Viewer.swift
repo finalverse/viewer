@@ -203,11 +203,11 @@ struct Journey:View {
                                     ForEach(0..<3,id:\.self){i in Button(["Combined","Direct","Indirect"][i]){model.showComponent(i)}}
                                 }
                             }
-                            if model.isInterior || item.id=="heritage" {
+                            if model.hasReferenceFiles && (model.isInterior || item.id=="heritage") {
                                 Button(model.renderingFilm ? "Cancel render" : model.film != nil ? "Back to live" : "Cinematic"){model.cinematic()}.keyboardShortcut("c",modifiers:[])
                             }
                             if model.isInterior {
-                                Button("Shutter"){model.slidePartition()}
+                                if model.hasRoomShutter { Button("Shutter"){model.slidePartition()} }
                                 if model.photonState==4 {Button("Move lamp"){model.moveLamp()}}
                                 Button(model.refine ? "Interactive" : "Refine"){model.toggleRefinement()}
                             }
