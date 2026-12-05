@@ -75,7 +75,12 @@ final class Library: ObservableObject {
     func changeWall(){blueWall.toggle();send(flight:0)}
     func showComponent(_ i:Int){component=i;send(flight:0)}
     func dim(){lampPower = lampPower==1 ? 0.25 : lampPower>0 ? 0 : 1;send(flight:0)}
-    func moveLamp(){lampOffset = lampOffset==0 ? -1.0 : 0;send(flight:0)}
+    func moveLamp(){
+        lampOffset = lampOffset==0 ? -1.0 : 0
+        send(flight:0)
+    }
+    @Published var lampLeft=false
+    func crossBaffle(){lampLeft.toggle();send(flight:0)}
     func slidePartition(){partitionClosed.toggle();send(flight:0)}
     func toggleRefinement(){refine.toggle();send(flight:0)}
     @Published private(set) var film:NSImage?
@@ -264,7 +269,7 @@ final class Library: ObservableObject {
         ready=true;busy=false
         if reviewing && active?.id=="photon-lab" {
             let token=generation
-            for i in 1...9 {
+            for i in 1...13 {
                 DispatchQueue.main.asyncAfter(deadline:.now()+Double(i)*2) {
                     guard self.generation==token else{return}
                     switch i {
@@ -275,7 +280,11 @@ final class Library: ObservableObject {
                     case 5:self.changeWall()
                     case 6,7:self.dim()
                     case 8:self.showComponent(0)
-                    default:self.dim()
+                    case 9:self.dim()
+                    case 10:self.crossBaffle()
+                    case 11:self.showComponent(2)
+                    case 12:self.changeWall()
+                    default:self.slidePartition()
                     }
                 }
             }
@@ -322,7 +331,7 @@ final class Library: ObservableObject {
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
-        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1
+        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
     func go(_ index:Int,animated:Bool=true) {
@@ -373,7 +382,7 @@ final class Library: ObservableObject {
         sequence+=1
         var p=pose;p["flight_s"]=flight
         if radianceEngine != nil {
-            p["blue_wall"]=blueWall;p["lamp_power"]=lampPower;p["light_component"]=component
+            p["lamp_left"]=lampLeft;p["blue_wall"]=blueWall;p["lamp_power"]=lampPower;p["light_component"]=component
             p["photon_state"]=photonState
             p["lamp_offset"]=lampOffset
             p["partition_closed"]=partitionClosed

@@ -193,7 +193,8 @@ struct Journey:View {
                                 }
                             }.fixedSize()
                             if model.active?.id=="photon-lab" {
-                                Button("Wall"){model.changeWall()};Button("Move lamp"){model.moveLamp()}
+                                Button("Wall"){model.changeWall()}
+                                Menu("Lamp"){Button("Move along room"){model.moveLamp()};Button("Cross baffle"){model.crossBaffle()}}
                                 Button("Power"){model.dim()};Button("Shutter"){model.slidePartition()}
                                 Menu(["Combined","Direct","Indirect"][model.component]) {
                                     ForEach(0..<3,id:\.self){i in Button(["Combined","Direct","Indirect"][i]){model.showComponent(i)}}
