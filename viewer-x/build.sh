@@ -13,7 +13,12 @@ if [[ -n "${STORM_RADIANCE_SOURCE:-}" ]]; then
     objects+=("$tmp/radiance.o" -framework MetalFX)
     cp "$STORM_RADIANCE_SOURCE/surface.metal" "$app/Contents/Resources/"
 fi
-xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+if [[ -n "${STORM_NEBULA_SOURCE:-}" ]]; then
+    xcrun clang++ -std=c++20 -mmacosx-version-min=13.0 -fobjc-arc -O2 -c "$STORM_NEBULA_SOURCE/StormNebula.mm" -o "$tmp/nebula.o"
+    objects+=("$tmp/nebula.o")
+    cp "$STORM_NEBULA_SOURCE/nebula.metal" "$app/Contents/Resources/"
+fi
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Nebula.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"
 python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'

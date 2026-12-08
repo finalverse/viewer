@@ -3,6 +3,12 @@ NS_ASSUME_NONNULL_BEGIN
 @interface FVSurface : MTKView
 @property(nonatomic,strong,nullable) id radianceEngine;
 + (BOOL)hasRadianceEngine;
++ (BOOL)hasEngine:(NSString*)name;
++ (void)prepareEngine:(NSString*)name recipe:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height completion:(void (^)(id _Nullable,NSString * _Nullable))completion NS_SWIFT_NAME(prepareEngine(_:recipe:width:height:completion:));
++ (void)engine:(id)engine action:(NSString*)action NS_SWIFT_NAME(engine(_:action:));
++ (nullable NSDictionary*)statusOf:(id)engine NS_SWIFT_NAME(status(of:));
++ (void)engine:(id)engine key:(NSString*)key down:(BOOL)down NS_SWIFT_NAME(engine(_:key:down:));
++ (nullable NSArray*)annotationsOf:(id)engine NS_SWIFT_NAME(annotations(of:));
 + (void)prepareRadiance:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height completion:(void (^)(id _Nullable,NSString * _Nullable))completion NS_SWIFT_NAME(prepareRadiance(_:width:height:completion:));
 - (void)applyPose:(NSDictionary*)pose sequence:(NSUInteger)sequence;
 @property(nonatomic,copy) NSString *frameDirectory;

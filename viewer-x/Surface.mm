@@ -7,6 +7,8 @@
 - (BOOL)draw:(MTKView*)view log:(NSFileHandle*)log;
 @optional
 - (void)notifyFirstPresentation:(void (^)(void))callback;
+- (void)key:(NSString*)key down:(BOOL)down;
+- (void)look:(CGPoint)delta;
 @end
 
 // The renderer owns scene evaluation. This view owns presentation and native-resolution UI.
@@ -23,6 +25,48 @@
     NSUInteger _next, _framesShown;
 }
 + (BOOL)hasRadianceEngine { return NSClassFromString(@"StormRadiance") != nil; }
++ (BOOL)hasEngine:(NSString*)name { return NSClassFromString(name) != nil; }
++ (void)prepareEngine:(NSString*)name recipe:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height completion:(void (^)(id,NSString *))completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        NSError *error=nil;
+        id<FVRadianceRenderer> renderer=[NSClassFromString(name) alloc];
+        renderer=[renderer initWithDevice:MTLCreateSystemDefaultDevice() recipe:recipe width:width height:height error:&error];
+        dispatch_async(dispatch_get_main_queue(),^{ completion(renderer,error.localizedDescription); });
+    });
+}
++ (void)engine:(id)engine action:(NSString*)action {
+    if([engine respondsToSelector:@selector(action:)]) [engine performSelector:@selector(action:) withObject:action];
+}
++ (void)engine:(id)engine key:(NSString*)key down:(BOOL)down { if([engine respondsToSelector:@selector(key:down:)]) [(id<FVRadianceRenderer>)engine key:key down:down]; }
++ (NSDictionary*)statusOf:(id)engine { return [engine respondsToSelector:@selector(status)] ? [engine performSelector:@selector(status)] : nil; }
++ (NSArray*)annotationsOf:(id)engine { return [engine respondsToSelector:@selector(annotations)] ? [engine performSelector:@selector(annotations)] : nil; }
+// Engines that own navigation (NEBULA) receive keys and pointer deltas directly: continuous, per-frame motion.
+- (BOOL)ownsInput { return [self.radianceEngine respondsToSelector:@selector(key:down:)]; }
+- (BOOL)acceptsFirstResponder { return [self ownsInput]; }
+- (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; if ([self ownsInput]) [self.window makeFirstResponder:self]; }
+- (void)mouseDown:(NSEvent*)e { if ([self ownsInput]) [self.window makeFirstResponder:self]; else [super mouseDown:e]; }
+- (void)mouseDragged:(NSEvent*)e {
+    if (![self ownsInput]) { [super mouseDragged:e]; return; }
+    [self.radianceEngine look:CGPointMake(e.deltaX,e.deltaY)];
+}
+- (void)keyDown:(NSEvent*)e {
+    if (![self ownsInput]) { [super keyDown:e]; return; }
+    NSString *k=e.charactersIgnoringModifiers.lowercaseString;
+    if (e.modifierFlags & NSEventModifierFlagCommand) { [super keyDown:e]; return; }
+    if ([@"wasdqe" rangeOfString:k].location!=NSNotFound && k.length==1) { if(!e.isARepeat)[self.radianceEngine key:k down:YES]; return; }
+    if ([k isEqual:@"b"] && !e.isARepeat) { [FVSurface engine:self.radianceEngine action:@"throw"]; return; }
+    [super keyDown:e];
+}
+- (void)keyUp:(NSEvent*)e {
+    if (![self ownsInput]) { [super keyUp:e]; return; }
+    NSString *k=e.charactersIgnoringModifiers.lowercaseString;
+    if ([@"wasdqe" rangeOfString:k].location!=NSNotFound && k.length==1) { [self.radianceEngine key:k down:NO]; return; }
+    [super keyUp:e];
+}
+- (void)flagsChanged:(NSEvent*)e {
+    if ([self ownsInput]) [self.radianceEngine key:@"shift" down:(e.modifierFlags & NSEventModifierFlagShift)!=0];
+    [super flagsChanged:e];
+}
 + (void)prepareRadiance:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height completion:(void (^)(id,NSString *))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         NSError *error=nil;

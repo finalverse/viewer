@@ -155,12 +155,13 @@ struct Journey:View {
             if !model.ready {
                 VStack(spacing:12){ProgressView();Text("Opening "+item.title).font(.headline);Text("Preparing the local scene").foregroundStyle(.secondary)}
             }
-            if model.ready && !model.reviewing {
+            if model.ready && !model.reviewing && !model.nebula {
                 Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:2).onChanged{p in
                     model.adjust(yaw:Double(p.translation.width-last.width)*0.003,pitch:Double(p.translation.height-last.height)*0.003)
                     last=p.translation
                 }.onEnded{_ in last = .zero})
             }
+            if model.nebula && model.ready { NebulaOverlay(model:model) }
             VStack{
                 HStack{
                     Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
@@ -177,6 +178,11 @@ struct Journey:View {
                             if let core=item.zones["core"]{Text("Core · "+core)}
                             if let halo=item.zones["halo"]{Text("Halo · "+halo)}
                             if let frontier=item.zones["frontier"]{Text("Frontier · "+frontier)}
+                            if model.nebula, let source=model.nebulaSource {
+                                Text("Mip-NeRF 360 “room” photographs, Barron et al., CC BY 4.0. Appearance reconstructed by Storm Reality Lab (3D Gaussian splatting, 30,000 iterations, 272 training photographs).").foregroundStyle(.secondary)
+                                if let accuracy=source["accuracy"] as? String { Text("Scale · "+accuracy).font(.caption).foregroundStyle(.secondary) }
+                                Text("The red ball is an editable physical object simulated against a collision proxy derived from the reconstruction. Entity labels are model proposals awaiting review.").font(.caption).foregroundStyle(.secondary)
+                            }
                             if item.id=="heritage" {
                                 Text("Nanluoguxiang pedestrian way 49226622 · OpenStreetMap, OpenFreeMap and Overture. Street alignment and context footprints come from map data. Gates, paving, trees and furnishings are generated.").foregroundStyle(.secondary)
                             }
@@ -186,7 +192,8 @@ struct Journey:View {
                     }.padding(.horizontal,18)
                 }
                 Spacer()
-                if model.ready{
+                if model.ready && model.nebula { NebulaDock(model:model).padding(.bottom,20) }
+                else if model.ready{
                     HStack(spacing:7){
                         ForEach(Array(model.stops.enumerated()),id:\.offset){idx,name in
                             Button{model.go(idx)}label:{Text(name).font(.system(size:13,weight:.medium)).padding(.horizontal,12).padding(.vertical,8)

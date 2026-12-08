@@ -61,6 +61,30 @@ final class Library: ObservableObject {
     private let worker = DispatchQueue(label:"org.finalverse.pack-worker", qos:.userInitiated)
     private var config: Configuration?
     var radianceEngine: AnyObject?
+    // NEBULA: in-process neural-physical engine (Gaussian reconstruction + editable physical objects)
+    @Published var nebula = false
+    @Published var nebulaMode = 0
+    @Published var nebulaStatus: Object = [:]
+    @Published var annotations: [Object] = []
+    @Published var diagnostics = ProcessInfo.processInfo.environment["NEBULA_DIAGNOSTICS"] == "1"
+    private var statusTimer: Timer?
+    func nebulaAction(_ name: String) {
+        guard let engine = radianceEngine else { return }
+        FVSurface.engine(engine, action: name)
+        if name.hasPrefix("mode:"), let m = Int(name.dropFirst(5)) { nebulaMode = m }
+        refreshNebula()
+    }
+    func nebulaKey(_ key: String, down: Bool) { if let engine = radianceEngine { FVSurface.engine(engine, key: key, down: down) } }
+    private func refreshNebula() {
+        guard nebula, let engine = radianceEngine else { return }
+        nebulaStatus = (FVSurface.status(of: engine) as? Object) ?? [:]
+        annotations = nebulaMode == 3 ? ((FVSurface.annotations(of: engine) as? [Object]) ?? []) : []
+    }
+    private func startNebulaStatus() {
+        statusTimer?.invalidate()
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 1.0/15.0, repeats: true) { [weak self] _ in self?.refreshNebula() }
+    }
+    var nebulaSource: Object? { (recipe["representations"] as? [Object])?.first { $0["type"] as? String == "gaussian-splat-hierarchy" } }
     private(set) var camera = Object()
     @Published private(set) var cameraSequence = 0
     @Published private(set) var sunStrength = 1.0
@@ -283,6 +307,26 @@ final class Library: ObservableObject {
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent("fv-viewer-"+UUID().uuidString)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         root=folder
+        if recipe["nebula"] is String, FVSurface.hasEngine("StormNebula"),
+           ProcessInfo.processInfo.environment["STORM_COMPATIBILITY"] != "1" {
+            let token=generation
+            var size=renderSize.rawValue.split(separator:"x").compactMap { UInt($0) }
+            if size[0] < 1920 && ProcessInfo.processInfo.environment["FINALVERSE_STORM_SIZE"] == nil { size=[1920,1080] }
+            FVSurface.prepareEngine("StormNebula", recipe:url.path, width:size[0], height:size[1]) { engine,reason in
+                guard token==self.generation else {return}
+                do {
+                    guard let engine=engine else { throw LibraryError.message("The NEBULA engine could not open this reconstruction: "+(reason ?? "unavailable")) }
+                    let frames=folder.appendingPathComponent("frames")
+                    try FileManager.default.createDirectory(at:frames,withIntermediateDirectories:true)
+                    self.radianceEngine=engine as AnyObject
+                    self.nebula=true
+                    self.directory=frames
+                    self.go(0,animated:false)
+                    self.startNebulaStatus()
+                } catch {self.message=error.localizedDescription;self.close()}
+            }
+            return
+        }
         if recipe["radiance"] is String, FVSurface.hasRadianceEngine(),
            ProcessInfo.processInfo.environment["STORM_COMPATIBILITY"] != "1" {
             let token=generation
@@ -411,6 +455,25 @@ final class Library: ObservableObject {
             }
             return
         }
+        if reviewing && nebula {
+            let token = generation
+            // 48 s native review: walk, look, throw the ball, inspect streaming, physics and semantics, fly between viewpoints
+            let script: [(Double, () -> Void)] = [
+                (2.0, { self.nebulaKey("w", down: true) }), (2.9, { self.nebulaKey("w", down: false) }),
+                (3.4, { self.nebulaAction("turn:-0.45") }), (5.2, { self.nebulaAction("turn:0.75") }),
+                (7.0, { self.nebulaAction("throw") }), (9.5, { self.nebulaAction("throw") }),
+                (12.0, { self.go(1, duration: 2.4) }), (15.5, { self.nebulaAction("mode:1") }),
+                (19.0, { self.nebulaAction("mode:2") }), (23.0, { self.nebulaAction("mode:3") }),
+                (27.0, { self.nebulaAction("mode:0"); self.go(2, duration: 2.4) }),
+                (30.0, { self.nebulaAction("turn:0.4") }), (32.0, { self.nebulaAction("throw") }),
+                (35.0, { self.go(3, duration: 2.4) }), (38.0, { self.nebulaAction("turn:-0.5") }),
+                (39.8, { self.nebulaAction("turn:0.3") }),
+                (41.0, { self.nebulaAction("throw") }), (44.0, { self.go(0, duration: 2.4) })]
+            for (time, step) in script {
+                DispatchQueue.main.asyncAfter(deadline: .now() + time) { if self.generation == token { step() } }
+            }
+            return
+        }
         if reviewing && captureBounds != nil {
             let token = generation
             for frame in 1...120 {
@@ -485,6 +548,7 @@ final class Library: ObservableObject {
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
+        statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[]
         radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
