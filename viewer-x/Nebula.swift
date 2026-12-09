@@ -129,8 +129,8 @@ struct NebulaOverlay: View {
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
                 if let sel = model.nebulaStatus["selected"] as? [String: Any] {
                     SelectionCard(model: model, sel: sel)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        .padding(.leading, 18).padding(.bottom, 86)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.leading, 18).padding(.top, 64)
                         .transition(.opacity.combined(with: .move(edge: .leading)))
                 } else if ((model.nebulaStatus["edited"] as? NSNumber)?.intValue ?? 0) > 0 || ["approved", "rejected"].contains((model.nebulaStatus["candidate"] as? String) ?? "") {
                     HStack(spacing: 10) {
@@ -229,7 +229,7 @@ struct SelectionCard: View {
             CandidateBar(model: model)
             Text("Edits are local to this view and fully reversible.").font(.system(size: 10.5)).foregroundStyle(.tertiary)
         }
-        .padding(14).frame(width: 330, alignment: .leading)
+        .padding(12).frame(width: 392, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
     private func info(_ k: String, _ v: String) -> some View {
@@ -241,7 +241,7 @@ struct SelectionCard: View {
     private func pill(_ title: String, _ symbol: String, enabled: Bool = true, on: Bool = false, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
             Label(title, systemImage: symbol).font(.system(size: 11.5, weight: .medium)).labelStyle(.titleAndIcon)
-                .padding(.horizontal, 8).padding(.vertical, 5)
+                .lineLimit(1).fixedSize().padding(.horizontal, 7).padding(.vertical, 5)
                 .foregroundStyle(on ? nebulaInk : .primary)
                 .background(on ? nebulaAccent : Color.white.opacity(0.08), in: Capsule())
         }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.4)

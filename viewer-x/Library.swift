@@ -467,6 +467,24 @@ final class Library: ObservableObject {
             }
             return
         }
+        if reviewing && nebula && active?.id == "playroom" {
+            let token = generation
+            // HORIZON 40 s native editing review: select, hide (unknown footprint), compare, replace, throw at the
+            // replacement, move and undo, approve, reject and restore, reset. Every step drives the live engine.
+            let a = { (name: String) in { self.nebulaAction(name) } }
+            let script: [(Double, () -> Void)] = [
+                (2.5, a("pick:0.44,0.70")), (5.0, a("edit:hide:24")), (7.5, a("edit:unknown:on")), (10.0, a("edit:unknown:off")),
+                (11.0, a("edit:compare:on")), (13.0, a("edit:compare:off")), (14.0, a("edit:replace:24")),
+                (16.0, { self.nebulaKey("w", down: true); self.nebulaKey("q", down: true) }),
+                (17.6, { self.nebulaKey("w", down: false); self.nebulaKey("q", down: false) }),
+                (18.0, a("throw")), (20.5, a("throw")),
+                (23.0, a("edit:move:12:-0.3,0,0.2")), (25.0, a("edit:undo")), (27.0, a("edit:approve")),
+                (29.0, a("edit:reject")), (31.0, a("edit:undo")), (33.0, a("edit:reset-all")), (35.0, a("edit:select:-1")), (36.0, { self.go(1, duration: 2.2) }), (39.5, { self.go(0, duration: 2.2) })]
+            for (time, step) in script {
+                DispatchQueue.main.asyncAfter(deadline: .now() + time) { if self.generation == token { step() } }
+            }
+            return
+        }
         if reviewing && nebula {
             let token = generation
             // 48 s native review: walk, look, throw the ball, inspect streaming, physics and semantics, fly between viewpoints
