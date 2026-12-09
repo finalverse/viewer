@@ -127,9 +127,25 @@ struct NebulaOverlay: View {
                 }
                 .padding(.top, 64).padding(.trailing, 18)
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
+                if let sel = model.nebulaStatus["selected"] as? [String: Any] {
+                    SelectionCard(model: model, sel: sel)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .padding(.leading, 18).padding(.bottom, 86)
+                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                } else if ((model.nebulaStatus["edited"] as? NSNumber)?.intValue ?? 0) > 0 || ["approved", "rejected"].contains((model.nebulaStatus["candidate"] as? String) ?? "") {
+                    HStack(spacing: 10) {
+                        CandidateBar(model: model)
+                        Button { model.nebulaAction("edit:undo") } label: { Image(systemName: "arrow.uturn.backward") }.buttonStyle(.plain)
+                            .disabled((model.nebulaStatus["can_undo"] as? Bool) != true).keyboardShortcut("z", modifiers: .command).help("Undo · ⌘Z")
+                        Button { model.nebulaAction("edit:reset-all") } label: { Image(systemName: "arrow.counterclockwise") }.buttonStyle(.plain).help("Reset every edit")
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8).background(.regularMaterial, in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 18).padding(.bottom, 86)
+                }
                 if hint {
                     HStack(spacing: 14) {
-                        key("W A S D", "walk"); key("Q E", "height"); key("Drag", "look"); key("⇧", "run"); key("B", "ball")
+                        key("W A S D", "walk"); key("Q E", "height"); key("Drag", "look"); key("Click", "select"); key("⇧", "run"); key("B", "ball")
                     }
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -141,7 +157,7 @@ struct NebulaOverlay: View {
             }
             .animation(.easeInOut(duration: 0.25), value: model.nebulaMode)
         }
-        .allowsHitTesting(model.diagnostics || model.nebulaMode != 0)
+        .animation(.easeInOut(duration: 0.2), value: (model.nebulaStatus["selected"] as? [String: Any])?["index"] as? Int)
         .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 7) { withAnimation(.easeOut(duration: 0.8)) { hint = false } } }
     }
     private func row(_ k: String, _ v: String) -> some View {
@@ -155,6 +171,103 @@ struct NebulaOverlay: View {
             Text(k).font(.system(size: 11, weight: .semibold, design: .rounded)).padding(.horizontal, 6).padding(.vertical, 2)
                 .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
             Text(v).font(.system(size: 11.5)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+
+// HORIZON: the selected entity, what is known about it and how it was learned, and candidate-local edits.
+// Edits change only this session's view of the reconstruction: nothing is written back, and Reset restores it exactly.
+struct SelectionCard: View {
+    @ObservedObject var model: Library
+    let sel: [String: Any]
+    private func num(_ k: String) -> Double? { (sel[k] as? NSNumber)?.doubleValue }
+    var body: some View {
+        let index = (sel["index"] as? NSNumber)?.intValue ?? -1
+        let hidden = (sel["hidden"] as? Bool) == true
+        let structural = (sel["kind"] as? String) == "structure"
+        let size = (sel["size_m"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: structural ? "square.split.bottomrightquarter" : "cube").foregroundStyle(nebulaAccent)
+                Text(((sel["name"] as? String) ?? "Entity").capitalized).font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button { model.nebulaAction("edit:select:-1") } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.escape, modifiers: []).help("Clear the selection · Esc")
+            }
+            if structural {
+                info("Kind", "Room structure · plane fit")
+            } else {
+                info("Label", String(format: "%@ · %.0f%% · proposed", (sel["category"] as? String) ?? "object", (num("confidence") ?? 0) * 100))
+                info("Source", (sel["label_source"] as? String) ?? "none")
+            }
+            info("Evidence", "\(Int(num("gaussians") ?? 0).formatted()) Gaussians · seen in \(Int(num("observed_in") ?? 0)) photos")
+            if size.count == 3 { info("Size", String(format: "%.2f × %.2f × %.2f m (approx.)", size[0], size[1], size[2])) }
+            Divider().padding(.vertical, 1)
+            HStack(spacing: 6) {
+                pill(hidden ? "Show" : "Hide", hidden ? "eye" : "eye.slash") { model.nebulaAction("edit:\(hidden ? "show" : "hide"):\(index)") }.keyboardShortcut("h", modifiers: [])
+                pill("Isolate", "scope") { model.nebulaAction("edit:isolate:\(index)") }
+                pill("Lift", "arrow.up") { model.nebulaAction("edit:move:\(index):0,0.1,0") }
+                pill("Turn", "rotate.right") { model.nebulaAction("edit:rotate:\(index):30") }
+            }
+            if !structural {
+                HStack(spacing: 6) {
+                    pill("Push", "arrow.right") { model.nebulaAction("edit:move:\(index):0.15,0,0") }
+                    pill("Pull", "arrow.left") { model.nebulaAction("edit:move:\(index):-0.15,0,0") }
+                    pill("Replace with box", "shippingbox", enabled: (sel["replaced"] as? Bool) != true) { model.nebulaAction("edit:replace:\(index)") }
+                        .help("Hide the captured object and place an authored box, which the ball collides with")
+                }
+            }
+            HStack(spacing: 6) {
+                pill("Undo", "arrow.uturn.backward", enabled: (model.nebulaStatus["can_undo"] as? Bool) == true) { model.nebulaAction("edit:undo") }.keyboardShortcut("z", modifiers: .command)
+                pill("Redo", "arrow.uturn.forward", enabled: (model.nebulaStatus["can_redo"] as? Bool) == true) { model.nebulaAction("edit:redo") }.keyboardShortcut("z", modifiers: [.command, .shift])
+                pill("Reset all", "arrow.counterclockwise", enabled: ((model.nebulaStatus["edited"] as? NSNumber)?.intValue ?? 0) > 0) { model.nebulaAction("edit:reset-all") }
+                pill("Unseen", "questionmark.square.dashed", on: (model.nebulaStatus["unknown_view"] as? Bool) == true) {
+                    model.nebulaAction("edit:unknown:\((model.nebulaStatus["unknown_view"] as? Bool) == true ? "off" : "on")")
+                }.help("Tint Gaussians that no photograph observed")
+            }
+            CandidateBar(model: model)
+            Text("Edits are local to this view and fully reversible.").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+        }
+        .padding(14).frame(width: 330, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+    private func info(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).font(.system(size: 11.5)).foregroundStyle(.secondary).frame(width: 62, alignment: .leading)
+            Text(v).font(.system(size: 12, weight: .medium).monospacedDigit()).lineLimit(2)
+        }
+    }
+    private func pill(_ title: String, _ symbol: String, enabled: Bool = true, on: Bool = false, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Label(title, systemImage: symbol).font(.system(size: 11.5, weight: .medium)).labelStyle(.titleAndIcon)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .foregroundStyle(on ? nebulaInk : .primary)
+                .background(on ? nebulaAccent : Color.white.opacity(0.08), in: Capsule())
+        }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.4)
+    }
+}
+
+
+// The candidate scene: compare it with the capture, approve it or reject it (reject is undoable).
+struct CandidateBar: View {
+    @ObservedObject var model: Library
+    var body: some View {
+        let state = (model.nebulaStatus["candidate"] as? String) ?? "original"
+        let comparing = (model.nebulaStatus["compare"] as? Bool) == true
+        let edited = ((model.nebulaStatus["edited"] as? NSNumber)?.intValue ?? 0) > 0
+        HStack(spacing: 6) {
+            Text(state == "approved" ? "Approved" : state == "rejected" ? "Rejected" : edited ? "Candidate" : "Original")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(state == "approved" ? nebulaAccent : .secondary).frame(width: 62, alignment: .leading)
+            Button { model.nebulaAction("edit:compare:\(comparing ? "off" : "on")") } label: {
+                Label(comparing ? "Showing original" : "Compare", systemImage: "rectangle.split.2x1").font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .foregroundStyle(comparing ? nebulaInk : .primary).background(comparing ? nebulaAccent : Color.white.opacity(0.08), in: Capsule())
+            }.buttonStyle(.plain).disabled(!edited && !comparing).keyboardShortcut("c", modifiers: []).help("Show the original capture · C")
+            Button { model.nebulaAction("edit:approve") } label: { Label("Approve", systemImage: "checkmark.seal").font(.system(size: 11.5, weight: .medium)) }
+                .buttonStyle(.plain).disabled(state != "editing").opacity(state == "editing" ? 1 : 0.4)
+            Button { model.nebulaAction("edit:reject") } label: { Label("Reject", systemImage: "xmark.seal").font(.system(size: 11.5, weight: .medium)) }
+                .buttonStyle(.plain).disabled(!edited).opacity(edited ? 1 : 0.4)
         }
     }
 }

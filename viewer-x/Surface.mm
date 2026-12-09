@@ -23,6 +23,7 @@
     NSFileHandle *_presentationLog;
     CFTimeInterval _blendStart;
     NSUInteger _next, _framesShown;
+    CGFloat _dragDistance;   // pointer travel since mouse down: a click picks, a drag looks
 }
 + (BOOL)hasRadianceEngine { return NSClassFromString(@"StormRadiance") != nil; }
 + (BOOL)hasEngine:(NSString*)name { return NSClassFromString(name) != nil; }
@@ -44,10 +45,19 @@
 - (BOOL)ownsInput { return [self.radianceEngine respondsToSelector:@selector(key:down:)]; }
 - (BOOL)acceptsFirstResponder { return [self ownsInput]; }
 - (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; if ([self ownsInput]) [self.window makeFirstResponder:self]; }
-- (void)mouseDown:(NSEvent*)e { if ([self ownsInput]) [self.window makeFirstResponder:self]; else [super mouseDown:e]; }
+- (void)mouseDown:(NSEvent*)e { if ([self ownsInput]) { [self.window makeFirstResponder:self]; _dragDistance=0; } else [super mouseDown:e]; }
 - (void)mouseDragged:(NSEvent*)e {
     if (![self ownsInput]) { [super mouseDragged:e]; return; }
+    _dragDistance+=hypot(e.deltaX,e.deltaY);
     [self.radianceEngine look:CGPointMake(e.deltaX,e.deltaY)];
+}
+// HORIZON: a click (not a drag) on a NEBULA world selects the entity under the pointer.
+- (void)mouseUp:(NSEvent*)e {
+    if (![self ownsInput]) { [super mouseUp:e]; return; }
+    if (_dragDistance>4) return;
+    NSPoint p=[self convertPoint:e.locationInWindow fromView:nil];
+    NSSize s=self.bounds.size; if(s.width<1||s.height<1) return;
+    [FVSurface engine:self.radianceEngine action:[NSString stringWithFormat:@"pick:%.5f,%.5f",p.x/s.width,1.0-p.y/s.height]];
 }
 - (void)keyDown:(NSEvent*)e {
     if (![self ownsInput]) { [super keyDown:e]; return; }
