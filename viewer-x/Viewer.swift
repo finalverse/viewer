@@ -295,18 +295,22 @@ struct Storage:View{
     init() { umask(0o077) }
     @StateObject var model=Library()
     @State var storage=false
+    @StateObject var infinity=InfinityReview()
+    @State var review=false
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
             Group{
                 if let d=model.active {Journey(model:model,item:d)} else {Home(model:model,storage:$storage)}
             }.preferredColorScheme(.dark).frame(minWidth:690,minHeight:470)
             .sheet(isPresented:$storage){Storage(model:model).preferredColorScheme(.dark)}
+            .sheet(isPresented:$review){InfinityReviewView(review:infinity).preferredColorScheme(.dark)}
             .alert("Finalverse Viewer",isPresented:Binding(get:{model.message != nil},set:{if !$0 {model.message=nil}})){Button("OK"){model.message=nil}} message:{Text(model.message ?? "")}
             .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in model.close()}
             .onAppear {
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
                 if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}
+                if a.contains("--infinity-review") {review=true}
             }
         }.defaultSize(width:1120,height:780).commands{
             CommandGroup(replacing:.newItem){}
@@ -314,6 +318,8 @@ struct Storage:View{
                 Button("Reality library"){model.close()}.keyboardShortcut("l",modifiers:.command)
                 Button("Import pack…"){model.loadFile()}.keyboardShortcut("o",modifiers:.command)
                 Button("Manage storage…"){storage=true;model.manage("status")}
+                Divider()
+                Button("INFINITY proposals…"){review=true}.keyboardShortcut("i",modifiers:[.command,.shift])
             }
         }
     }
