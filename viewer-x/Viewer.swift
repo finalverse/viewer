@@ -211,6 +211,18 @@ struct Journey:View {
                                     Button(["Morning","Overcast","Golden hour","Night"][i-1]){model.lighting(i)}
                                 }
                             }.fixedSize()
+                            Menu(model.exposureAuto ? (model.exposureLocked ? "Exposure locked" : model.exposureCompensation==0 ? "Auto exposure" : String(format:"Auto %+.1f EV",model.exposureCompensation)) : "Fixed exposure"){
+                                Button((model.exposureAuto ? "✓ " : "")+"Automatic"){model.setExposure(auto:true)}
+                                Button((!model.exposureAuto ? "✓ " : "")+"Fixed (scene-referred)"){model.setExposure(auto:false)}
+                                Button((model.exposureLocked ? "✓ " : "")+"Lock current exposure"){model.setExposure(locked:!model.exposureLocked)}.disabled(!model.exposureAuto)
+                                Divider()
+                                Button("Brighter  +½ EV"){model.setExposure(compensation:model.exposureCompensation+0.5)}.keyboardShortcut("]",modifiers:[])
+                                Button("Darker  −½ EV"){model.setExposure(compensation:model.exposureCompensation-0.5)}.keyboardShortcut("[",modifiers:[])
+                                Button("Reset compensation"){model.setExposure(compensation:0)}.disabled(model.exposureCompensation==0)
+                                Divider()
+                                Button((model.displayTransform=="agx" ? "✓ " : "")+"AgX display"){model.setExposure(transform:"agx")}
+                                Button((model.displayTransform=="legacy" ? "✓ " : "")+"Legacy display (ACES fit)"){model.setExposure(transform:"legacy")}
+                            }.fixedSize().help("Exposure and display transform · [ and ] adjust")
                             if model.active?.id=="photon-lab" {
                                 Button("Wall"){model.changeWall()}
                                 Menu("Lamp"){Button("Move along room"){model.moveLamp()};Button("Cross baffle"){model.crossBaffle()}}

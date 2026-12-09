@@ -93,6 +93,18 @@ final class Library: ObservableObject {
     @Published var lampOffset=0.0
     @Published var refine=false
     func lighting(_ state:Int){photonState=state;send(flight:0)}
+    // LUCID presentation: scene-linear exposure and display transform (Radiance engine).
+    @Published var exposureAuto=true
+    @Published var exposureLocked=false
+    @Published var exposureCompensation=0.0
+    @Published var displayTransform="agx"
+    func setExposure(auto:Bool?=nil,locked:Bool?=nil,compensation:Double?=nil,transform:String?=nil) {
+        if let auto { exposureAuto=auto; if auto { exposureLocked=false } }
+        if let locked { exposureLocked=locked }
+        if let compensation { exposureCompensation=min(3,max(-3,compensation)) }
+        if let transform { displayTransform=transform }
+        send(flight:0)
+    }
     @Published var blueWall=false
     @Published var component=0
     @Published var lampPower=1.0
@@ -549,7 +561,7 @@ final class Library: ObservableObject {
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
         statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[]
-        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
+        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;exposureAuto=true;exposureLocked=false;exposureCompensation=0;displayTransform="agx";partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
     func go(_ index:Int,animated:Bool=true,duration:Double=1.8) {
@@ -625,6 +637,10 @@ final class Library: ObservableObject {
             p["partition_closed"]=partitionClosed
             p["photon_refine"]=refine
             p["sun_scale"]=sunStrength
+            p["exposure_mode"]=exposureAuto ? "auto" : "fixed"
+            p["exposure_lock"]=exposureLocked
+            p["exposure_compensation"]=exposureCompensation
+            p["display_transform"]=displayTransform
             camera=p
             cameraSequence=sequence
         }
