@@ -43,6 +43,17 @@ struct NebulaDock: View {
                 Label("Ball", systemImage: "circle.circle.fill").font(.system(size: 12.5, weight: .semibold))
                     .padding(.horizontal, 10).padding(.vertical, 6).background(.white.opacity(0.08), in: Capsule())
             }.buttonStyle(.plain).help("Throw an editable physical ball into the room · B")
+            Menu {   // HORIZON FUSION: authored physical objects with their own material and physics
+                Button("Glazed ceramic sphere") { model.nebulaAction("spawn:ceramic") }
+                Button("Steel ball") { model.nebulaAction("spawn:steel") }
+                Button("Knitted pouf") { model.nebulaAction("spawn:pouf") }
+                Button("Wooden crate") { model.nebulaAction("spawn:crate") }
+                Divider()
+                Button("Remove all objects") { model.nebulaAction("clear") }
+            } label: {
+                Label("Objects", systemImage: "shippingbox.and.arrow.backward").font(.system(size: 12.5, weight: .semibold))
+            }.menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.white.opacity(0.08), in: Capsule()).help("Drop an authored physical object in front of you")
             Button { model.diagnostics.toggle() } label: { Image(systemName: "waveform.path.ecg").font(.system(size: 13)) }
                 .buttonStyle(.plain).foregroundStyle(model.diagnostics ? nebulaAccent : .white.opacity(0.7)).padding(.leading, 4)
                 .help("Engine diagnostics").keyboardShortcut("i", modifiers: .command)
@@ -128,10 +139,13 @@ struct NebulaOverlay: View {
                 .padding(.top, 64).padding(.trailing, 18)
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
                 if let sel = model.nebulaStatus["selected"] as? [String: Any] {
+                    if (sel["kind"] as? String) == "physical" { BodyCard(model: model, sel: sel)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.leading, 18).padding(.top, 64) } else {
                     SelectionCard(model: model, sel: sel)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(.leading, 18).padding(.top, 64)
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                        .transition(.opacity.combined(with: .move(edge: .leading))) }
                 } else if ((model.nebulaStatus["edited"] as? NSNumber)?.intValue ?? 0) > 0 || ["approved", "rejected"].contains((model.nebulaStatus["candidate"] as? String) ?? "") {
                     HStack(spacing: 10) {
                         CandidateBar(model: model)
@@ -178,6 +192,53 @@ struct NebulaOverlay: View {
 
 // HORIZON: the selected entity, what is known about it and how it was learned, and candidate-local edits.
 // Edits change only this session's view of the reconstruction: nothing is written back, and Reset restores it exactly.
+// HORIZON FUSION: an authored physical object (not captured): its material and simulation parameters.
+struct BodyCard: View {
+    @ObservedObject var model: Library
+    let sel: [String: Any]
+    private func num(_ k: String) -> Double { (sel[k] as? NSNumber)?.doubleValue ?? 0 }
+    var body: some View {
+        let size = (sel["size_m"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "shippingbox").foregroundStyle(nebulaAccent)
+                Text((sel["name"] as? String) ?? "Object").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button { model.nebulaAction("edit:select:-1") } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.escape, modifiers: [])
+            }
+            row("Material", (sel["material"] as? String) ?? "")
+            row("Physics", String(format: "%.2f kg · bounce %.2f%@", num("mass_kg"), num("restitution"),
+                                  num("friction") > 0 ? String(format: " · friction %.2f", num("friction")) : String(format: " · rolling %.2f", num("rolling_resistance"))))
+            if size.count == 3 { row("Size", String(format: "%.2f × %.2f × %.2f m", size[0], size[1], size[2])) }
+            row("State", (sel["resting"] as? Bool) == true ? "At rest" : String(format: "Moving %.2f m/s", num("speed")))
+            row("Origin", "Authored, not captured")
+            Divider().padding(.vertical, 1)
+            HStack(spacing: 6) {
+                pill("Nudge", "hand.point.right") { model.nebulaAction("edit:body:nudge") }
+                pill("Lift", "arrow.up") { model.nebulaAction("edit:body:lift") }
+                pill("Remove", "trash") { model.nebulaAction("edit:body:remove") }
+            }
+            Text("Simulated at 240 Hz against the captured room. Plausible, not measured.").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+        }
+        .padding(12).frame(width: 340, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).font(.system(size: 11.5)).foregroundStyle(.secondary).frame(width: 62, alignment: .leading)
+            Text(v).font(.system(size: 12, weight: .medium).monospacedDigit()).lineLimit(2)
+        }
+    }
+    private func pill(_ title: String, _ symbol: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Label(title, systemImage: symbol).font(.system(size: 11.5, weight: .medium)).labelStyle(.titleAndIcon)
+                .lineLimit(1).fixedSize().padding(.horizontal, 7).padding(.vertical, 5)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+        }.buttonStyle(.plain)
+    }
+}
+
 struct SelectionCard: View {
     @ObservedObject var model: Library
     let sel: [String: Any]

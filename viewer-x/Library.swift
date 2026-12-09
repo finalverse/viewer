@@ -469,7 +469,7 @@ final class Library: ObservableObject {
         }
         if reviewing && nebula && active?.id == "playroom" {
             let token = generation
-            // HORIZON 40 s native editing review: select, hide (unknown footprint), compare, replace, throw at the
+            // HORIZON 54 s native editing review: select, hide (unknown footprint), compare, replace, throw at the
             // replacement, move and undo, approve, reject and restore, reset. Every step drives the live engine.
             let a = { (name: String) in { self.nebulaAction(name) } }
             let script: [(Double, () -> Void)] = [
@@ -479,7 +479,10 @@ final class Library: ObservableObject {
                 (17.6, { self.nebulaKey("w", down: false); self.nebulaKey("q", down: false) }),
                 (18.0, a("throw")), (20.5, a("throw")),
                 (23.0, a("edit:move:12:-0.3,0,0.2")), (25.0, a("edit:undo")), (27.0, a("edit:approve")),
-                (29.0, a("edit:reject")), (31.0, a("edit:undo")), (33.0, a("edit:reset-all")), (35.0, a("edit:select:-1")), (36.0, { self.go(1, duration: 2.2) }), (39.5, { self.go(0, duration: 2.2) })]
+                (29.0, a("edit:reject")), (31.0, a("edit:undo")), (33.0, a("edit:reset-all")), (35.0, a("edit:select:-1")), (36.0, { self.go(1, duration: 2.2) }),
+                // HORIZON FUSION: authored physical objects lit by the rendered room probes
+                (38.6, a("spawn:crate:0.72,0.45,0.18")), (39.6, a("spawn:ceramic:0.42,0.5,0.32")), (40.4, a("spawn:steel:0.58,0.5,-0.08")),
+                (41.2, a("spawn:pouf:1.02,0.6,0.25")), (43.5, a("throw")), (46.5, a("throw")), (50.0, a("clear")), (50.5, { self.go(0, duration: 2.2) })]
             for (time, step) in script {
                 DispatchQueue.main.asyncAfter(deadline: .now() + time) { if self.generation == token { step() } }
             }
