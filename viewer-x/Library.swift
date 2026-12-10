@@ -68,9 +68,23 @@ final class Library: ObservableObject {
     @Published var annotations: [Object] = []
     @Published var diagnostics = ProcessInfo.processInfo.environment["NEBULA_DIAGNOSTICS"] == "1"
     private var statusTimer: Timer?
+    // HORIZON: the candidate-edit commands applied so far, so INFINITY validates against the same candidate state
+    private(set) var editLog: [String] = []
+    private var redoLog: [String] = []
+    let infinityAsk = InfinityAsk()
+    @Published var askOpen = false
+    var scenePath: String? { scene?.path }
+    func nebulaEntities() -> [Object] { radianceEngine.flatMap { FVSurface.entities(of: $0) as? [Object] } ?? [] }
     func nebulaAction(_ name: String) {
         guard let engine = radianceEngine else { return }
         FVSurface.engine(engine, action: name)
+        if name.hasPrefix("edit:") {
+            let c = String(name.dropFirst(5)), verb = c.split(separator: ":").first.map(String.init) ?? ""
+            if ["hide", "show", "move", "rotate", "replace", "isolate", "reset"].contains(verb) { editLog.append(c); redoLog.removeAll() }
+            else if verb == "undo", let last = editLog.popLast() { redoLog.append(last) }
+            else if verb == "redo", let next = redoLog.popLast() { editLog.append(next) }
+            else if verb == "reset-all" || verb == "reject" { editLog.removeAll(); redoLog.removeAll() }
+        }
         if name.hasPrefix("mode:"), let m = Int(name.dropFirst(5)) { nebulaMode = m }
         refreshNebula()
     }
@@ -581,7 +595,7 @@ final class Library: ObservableObject {
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
-        statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[]
+        statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[];editLog=[];redoLog=[]
         radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;exposureAuto=true;exposureLocked=false;exposureCompensation=0;displayTransform="agx";partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }

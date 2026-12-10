@@ -17,8 +17,16 @@ if [[ -n "${STORM_NEBULA_SOURCE:-}" ]]; then
     xcrun clang++ -std=c++20 -mmacosx-version-min=13.0 -fobjc-arc -O2 -c "$STORM_NEBULA_SOURCE/StormNebula.mm" -o "$tmp/nebula.o"
     objects+=("$tmp/nebula.o")
     cp "$STORM_NEBULA_SOURCE/nebula.metal" "$app/Contents/Resources/"
+    # HORIZON: the offline engine runner INFINITY uses for collision probes (same engine source, separate process)
+    xcrun clang++ -std=c++20 -mmacosx-version-min=13.0 -fobjc-arc -O2 -Wno-deprecated-anon-enum-enum-conversion "$STORM_NEBULA_SOURCE/StormNebula.mm" "$STORM_NEBULA_SOURCE/nebula_bench.mm" \
+        -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
+        -o "$app/Contents/MacOS/nebula-bench"
 fi
-xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Nebula.swift Infinity.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+if [[ -n "${FINALVERSE_INFINITY_SOURCE:-}" ]]; then   # tools/infinity of the finalverse repository: the Ask INFINITY assistant
+    mkdir -p "$app/Contents/Resources/infinity/tools/infinity"
+    for f in __init__ assist reality planner; do cp "$FINALVERSE_INFINITY_SOURCE/$f.py" "$app/Contents/Resources/infinity/tools/infinity/"; done
+fi
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Nebula.swift Infinity.swift Ask.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"
 python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'

@@ -41,6 +41,7 @@
 + (void)engine:(id)engine key:(NSString*)key down:(BOOL)down { if([engine respondsToSelector:@selector(key:down:)]) [(id<FVRadianceRenderer>)engine key:key down:down]; }
 + (NSDictionary*)statusOf:(id)engine { return [engine respondsToSelector:@selector(status)] ? [engine performSelector:@selector(status)] : nil; }
 + (NSArray*)annotationsOf:(id)engine { return [engine respondsToSelector:@selector(annotations)] ? [engine performSelector:@selector(annotations)] : nil; }
++ (NSArray*)entitiesOf:(id)engine { return [engine respondsToSelector:@selector(entities)] ? [engine performSelector:@selector(entities)] : nil; }
 // Engines that own navigation (NEBULA) receive keys and pointer deltas directly: continuous, per-frame motion.
 - (BOOL)ownsInput { return [self.radianceEngine respondsToSelector:@selector(key:down:)]; }
 - (BOOL)acceptsFirstResponder { return [self ownsInput]; }

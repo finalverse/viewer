@@ -54,6 +54,14 @@ struct NebulaDock: View {
                 Label("Objects", systemImage: "shippingbox.and.arrow.backward").font(.system(size: 12.5, weight: .semibold))
             }.menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.white.opacity(0.08), in: Capsule()).help("Drop an authored physical object in front of you")
+            if InfinityAsk.assistant != nil {
+                Button { model.askOpen.toggle() } label: {
+                    Label("Ask", systemImage: "sparkles").font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .foregroundStyle(model.askOpen ? nebulaInk : .white)
+                        .background(model.askOpen ? nebulaAccent : Color.white.opacity(0.08), in: Capsule())
+                }.buttonStyle(.plain).help("Ask INFINITY about the room or request an edit · uses the local model").keyboardShortcut("k", modifiers: .command)
+            }
             Button { model.diagnostics.toggle() } label: { Image(systemName: "waveform.path.ecg").font(.system(size: 13)) }
                 .buttonStyle(.plain).foregroundStyle(model.diagnostics ? nebulaAccent : .white.opacity(0.7)).padding(.leading, 4)
                 .help("Engine diagnostics").keyboardShortcut("i", modifiers: .command)
@@ -136,15 +144,15 @@ struct NebulaOverlay: View {
                         .padding(10).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-                .padding(.top, 64).padding(.trailing, 18)
+                .padding(.top, 98).padding(.trailing, 18)
                 .frame(maxWidth: .infinity, alignment: .topTrailing)
                 if let sel = model.nebulaStatus["selected"] as? [String: Any] {
                     if (sel["kind"] as? String) == "physical" { BodyCard(model: model, sel: sel)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.leading, 18).padding(.top, 64) } else {
+                        .padding(.leading, 18).padding(.top, 98) } else {
                     SelectionCard(model: model, sel: sel)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.leading, 18).padding(.top, 64)
+                        .padding(.leading, 18).padding(.top, 98)
                         .transition(.opacity.combined(with: .move(edge: .leading))) }
                 } else if ((model.nebulaStatus["edited"] as? NSNumber)?.intValue ?? 0) > 0 || ["approved", "rejected"].contains((model.nebulaStatus["candidate"] as? String) ?? "") {
                     HStack(spacing: 10) {
@@ -156,6 +164,14 @@ struct NebulaOverlay: View {
                     .padding(.horizontal, 12).padding(.vertical, 8).background(.regularMaterial, in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(.leading, 18).padding(.bottom, 86)
+                }
+                RealityStateBanner(model: model)
+                    .frame(maxWidth: .infinity, alignment: .top).padding(.top, 60).allowsHitTesting(true)
+                if model.askOpen {
+                    AskPanel(model: model, ask: model.infinityAsk, open: $model.askOpen)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(.trailing, 18).padding(.bottom, 86)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                 }
                 if hint {
                     HStack(spacing: 14) {

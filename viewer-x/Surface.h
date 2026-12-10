@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSDictionary*)statusOf:(id)engine NS_SWIFT_NAME(status(of:));
 + (void)engine:(id)engine key:(NSString*)key down:(BOOL)down NS_SWIFT_NAME(engine(_:key:down:));
 + (nullable NSArray*)annotationsOf:(id)engine NS_SWIFT_NAME(annotations(of:));
++ (nullable NSArray*)entitiesOf:(id)engine NS_SWIFT_NAME(entities(of:));
 + (void)prepareRadiance:(NSString*)recipe width:(NSUInteger)width height:(NSUInteger)height completion:(void (^)(id _Nullable,NSString * _Nullable))completion NS_SWIFT_NAME(prepareRadiance(_:width:height:completion:));
 - (void)applyPose:(NSDictionary*)pose sequence:(NSUInteger)sequence;
 @property(nonatomic,copy) NSString *frameDirectory;
