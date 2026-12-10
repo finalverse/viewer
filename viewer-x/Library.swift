@@ -481,6 +481,34 @@ final class Library: ObservableObject {
             }
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("--ask-tour") && nebula {
+            // HORIZON phase 8 windowed check: type a request into Ask INFINITY, wait for the local model, then press
+            // Apply on each ready step (as the person would), compare with the capture and undo.
+            let token = generation, ask = infinityAsk
+            let events = ProcessInfo.processInfo.environment["FINALVERSE_TOUR_EVENTS"]
+            func mark(_ e: String) {   // unbuffered event log, so the recorder can take a window shot at each step
+                guard let path = events, let data = "\(Date().timeIntervalSince1970) \(e)\n".data(using: .utf8) else { return }
+                if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+                if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+            }
+            let request = ProcessInfo.processInfo.environment["FINALVERSE_ASK_REQUEST"] ?? "Hide the beanbag so I can see the floor behind it."
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { guard self.generation == token else { return }; self.askOpen = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { guard self.generation == token else { return }; ask.request = request }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { guard self.generation == token else { return }; ask.ask(request, model: self); mark("asked") }
+            func waitAndApply() {
+                guard self.generation == token else { return }
+                if ask.running { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: waitAndApply); return }
+                mark("answered")
+                let steps: [(Double, () -> Void)] = [
+                    (4, { for st in ask.steps where !st.commands.isEmpty { st.commands.forEach { self.nebulaAction($0) }; ask.applied.insert(st.id) }; mark("applied") }),
+                    (8, { self.nebulaAction("edit:compare:on"); mark("compare") }), (10, { self.nebulaAction("edit:compare:off") }),
+                    (12, { self.nebulaAction("edit:unknown:on"); mark("unseen") }), (14, { self.nebulaAction("edit:unknown:off") }),
+                    (16, { self.nebulaAction("edit:undo"); mark("undo") }), (18, { mark("done") })]
+                for (t, f) in steps { DispatchQueue.main.asyncAfter(deadline: .now() + t) { if self.generation == token { f() } } }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: waitAndApply)
+            return
+        }
         if reviewing && nebula && active?.id == "playroom" {
             let token = generation
             // HORIZON 54 s native editing review: select, hide (unknown footprint), compare, replace, throw at the
