@@ -726,9 +726,9 @@ final class Library: ObservableObject {
     // Match actual Metal presentation log sequence values to the requested poses.
     private func startWalkthrough() {
         let start = ProcessInfo.processInfo.systemUptime
-        let isPromethean = active?.id.hasPrefix("promethean-") == true
-        let routeStart = isPromethean ? 12.6 : 22.0
-        let routeLength = isPromethean ? 18.5 : 22.0
+        let isGroveBay = active?.id.hasPrefix("promethean-") == true || active?.id == "veritas-grove"
+        let routeStart = isGroveBay ? 12.6 : 22.0
+        let routeLength = isGroveBay ? 18.5 : 22.0
         var output: FileHandle?
         if let file=ProcessInfo.processInfo.environment["WORLDSEED_ROUTE_LOG"],
            !FileManager.default.fileExists(atPath:file),
