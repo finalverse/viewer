@@ -9,7 +9,7 @@ struct Cover: View {
     let slug:String
     var body:some View {
         GeometryReader { box in
-            if let url=Bundle.main.url(forResource:slug,withExtension:"jpg",subdirectory:"art"),
+            if let url=Bundle.main.url(forResource:slug,withExtension:"png",subdirectory:"art") ?? Bundle.main.url(forResource:slug,withExtension:"jpg",subdirectory:"art"),
                let image=NSImage(contentsOf:url) {
                 Image(nsImage:image).resizable().aspectRatio(contentMode:.fill)
                     .frame(width:box.size.width,height:box.size.height).clipped().accessibilityHidden(true)
@@ -80,6 +80,14 @@ struct Home:View {
     @ObservedObject var model:Library
     @Binding var storage:Bool
     @State private var query=""
+    @AppStorage("sentienceStars") private var stars=""
+    @State private var favourites=false
+    private func starred(_ id:String)->Bool { stars.components(separatedBy:",").contains(id) }
+    private func toggle(_ id:String) {
+        var ids=Set(stars.components(separatedBy:",").filter{!$0.isEmpty})
+        if ids.contains(id) {ids.remove(id)} else {ids.insert(id)}
+        stars=ids.sorted().joined(separator:",")
+    }
     @AppStorage("stormLocalReflections") private var localReflections = false
     private let supportsLocalReflections = MTLCreateSystemDefaultDevice()?.supportsRaytracingFromRender == true
     var body:some View {
@@ -108,7 +116,7 @@ struct Home:View {
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:19) {
-                    if query.isEmpty,let featured=model.entries.first {
+                    if !favourites,query.isEmpty,let featured=model.entries.first {
                         ZStack(alignment:.bottomLeading){
                             Cover(slug:featured.id)
                             LinearGradient(colors:[.black.opacity(0.79),.black.opacity(0.28),.clear],startPoint:.leading,endPoint:.trailing)
@@ -119,19 +127,28 @@ struct Home:View {
                                 Button{model.open(featured)}label:{HStack{Text("Explore");Image(systemName:"arrow.right")}.font(.system(size:13,weight:.semibold)).foregroundStyle(canvas).padding(.vertical,10).padding(.horizontal,16).background(accent,in:Capsule())}.buttonStyle(.plain).padding(.top,6)
                             }.padding(27)
                         }.frame(height:245).clipShape(RoundedRectangle(cornerRadius:16)).overlay(alignment:.bottomTrailing){
+                            Button{ toggle(featured.id) }label:{Image(systemName:starred(featured.id) ? "star.fill":"star")}.help("Favorite").padding(.bottom,42).padding(.trailing,12)
                             Text(featured.artwork).font(.caption2).foregroundStyle(.white.opacity(0.8)).padding(11)
                         }
                     }
                     HStack(alignment:.firstTextBaseline){
                         Text(query.isEmpty ? "Reality library":"Search results").font(.system(size:26,weight:.medium))
                         Spacer()
-                        Button{model.loadFile()} label:{Label("Import pack",systemImage:"square.and.arrow.down")}.buttonStyle(.plain).foregroundStyle(accent)
+                        Button{favourites.toggle()} label:{Label("Favorites",systemImage:favourites ? "star.fill":"star")}.buttonStyle(.plain).foregroundStyle(accent)
                     }
-                    let visible=model.entries.filter{ item in query.isEmpty ? item.id != model.entries.first?.id : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query)}
+                    let visible=model.entries.filter{ item in (!favourites || starred(item.id)) && (query.isEmpty ? (favourites || item.id != model.entries.first?.id) : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query))}
+                    DisclosureGroup("Research Archive · HORIZON inventory") {
+                        Text("Historical records only. Original packs are offline.").font(.caption).foregroundStyle(.secondary)
+                        if let u = Bundle.main.url(forResource:"history",withExtension:"txt"), let data = try? String(contentsOf:u,encoding:.utf8) {
+                            Text(data.split(separator:"\n").filter{query.isEmpty || String($0).localizedCaseInsensitiveContains(query)}.joined(separator:"   ·   "))
+                                .font(.callout).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6)
+                        }
+                    }
                     if visible.isEmpty {Text("No destinations match your search.").foregroundStyle(.secondary)}
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:220,maximum:480),spacing:16)],alignment:.leading,spacing:15){
                         ForEach(visible){ item in
                             DestinationCard(item:item){model.open(item)}.contextMenu{
+                                Button(starred(item.id) ? "Remove favorite":"Add favorite"){toggle(item.id)}
                                 Button("Explore "+item.title){model.open(item)}
                                 Button("Export reality pack…"){model.export(item)}
                                 Text(item.artwork)
@@ -167,6 +184,11 @@ struct Journey:View {
                     Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
                     Divider().frame(height:18)
                     Text(item.title).font(.headline)
+                    if !model.nebula && model.ready {
+                        Button {model.askOpen.toggle()} label:{Label("Ask INFINITY",systemImage:"sparkles")}
+                          .keyboardShortcut("i",modifiers:.command)
+                          .popover(isPresented:$model.askOpen){AskPanel(model:model,ask:model.infinityAsk,open:$model.askOpen).onDisappear{model.infinityAsk.cancel()}}
+                    }
                     Spacer()
                     Button{model.sourceOpen.toggle()} label:{Label("Sources",systemImage:"info.circle")}.buttonStyle(.plain)
                 }.padding(.horizontal,22).frame(height:48).background(.ultraThinMaterial)
@@ -256,7 +278,11 @@ struct Journey:View {
                             Button{model.climb(2)} label:{Image(systemName:"arrow.up")}.help("Climb")
                             Button{model.climb(-2)} label:{Image(systemName:"arrow.down")}.help("Descend")
                         }
-                        if model.captureBounds != nil || model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
+                        if model.garden {
+                            Button {model.gardenStep(0,right:-0.2)} label:{Image(systemName:"arrow.left")}.keyboardShortcut("a",modifiers:[]).help("Step left")
+                            Button {model.gardenStep(0,right:0.2)} label:{Image(systemName:"arrow.right")}.keyboardShortcut("d",modifiers:[]).help("Step right")
+                        }
+                        if model.garden || model.captureBounds != nil || model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
                             Button{model.walk((model.onBeijingLane || model.flyable) ? 1.4 : 0.24)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
                             Button{model.walk((model.onBeijingLane || model.flyable) ? -1.4 : -0.24)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
                         }
@@ -310,6 +336,14 @@ struct Storage:View{
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
                 if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}
+                if ProcessInfo.processInfo.environment["FINALVERSE_CANCEL_PROBE"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+3) {
+                        guard model.ready,model.active?.id=="garden-review" else{return}
+                        model.gardenProbe()
+                        model.askOpen = true
+                        model.infinityAsk.ask("Give a detailed extended tour of the garden in 20 paragraphs.",model:model)
+                    }
+                }
                 if a.contains("--infinity-review") {review=true}
             }
         }.defaultSize(width:1120,height:780).commands{

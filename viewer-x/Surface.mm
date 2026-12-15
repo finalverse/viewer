@@ -6,6 +6,7 @@
 - (void)move:(NSDictionary*)pose sequence:(NSUInteger)sequence;
 - (BOOL)draw:(MTKView*)view log:(NSFileHandle*)log;
 @optional
+- (BOOL)applyCaptureBatch:(NSArray<NSString *> *)commands identities:(NSArray<NSString *> *)ids;
 - (void)notifyFirstPresentation:(void (^)(void))callback;
 - (void)key:(NSString*)key down:(BOOL)down;
 - (void)look:(CGPoint)delta;
@@ -34,6 +35,10 @@
         renderer=[renderer initWithDevice:MTLCreateSystemDefaultDevice() recipe:recipe width:width height:height error:&error];
         dispatch_async(dispatch_get_main_queue(),^{ completion(renderer,error.localizedDescription); });
     });
+}
++ (BOOL)applyBatch:(NSArray<NSString *> *)commands engine:(id)engine identities:(NSArray<NSString *> *)ids {
+    return [engine respondsToSelector:@selector(applyCaptureBatch:identities:)] &&
+        [(id<FVRadianceRenderer>)engine applyCaptureBatch:commands identities:ids];
 }
 + (void)engine:(id)engine action:(NSString*)action {
     if([engine respondsToSelector:@selector(action:)]) [engine performSelector:@selector(action:) withObject:action];

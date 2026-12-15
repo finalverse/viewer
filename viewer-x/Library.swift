@@ -75,15 +75,31 @@ final class Library: ObservableObject {
     @Published var askOpen = false
     var scenePath: String? { scene?.path }
     func nebulaEntities() -> [Object] { radianceEngine.flatMap { FVSurface.entities(of: $0) as? [Object] } ?? [] }
+    private var editGroups:[Int] = []
+    private var redoGroups:[Int] = []
+    func applyProposal(_ names:[String], expected:[String]) -> Bool {
+        guard let engine = radianceEngine, !names.isEmpty else {return false}
+        if names.count == 1, let cmd = names.first,
+           cmd.hasPrefix("spawn:") || cmd.hasPrefix("edit:select:") || ["edit:undo","edit:reject"].contains(cmd) {
+            nebulaAction(cmd); return true
+        }
+        guard names.allSatisfy({$0.hasPrefix("edit:")}) else {return false}
+        let commands = names.map{String($0.dropFirst(5))}
+        guard FVSurface.applyBatch(commands,engine:engine,identities:expected) else {return false}
+        editEpoch += 1;editGroups.append(commands.count);redoGroups.removeAll()
+        editLog.append(contentsOf:commands);redoLog.removeAll();refreshNebula()
+        return true
+    }
     func nebulaAction(_ name: String) {
         guard let engine = radianceEngine else { return }
+        editEpoch += 1
         FVSurface.engine(engine, action: name)
         if name.hasPrefix("edit:") {
             let c = String(name.dropFirst(5)), verb = c.split(separator: ":").first.map(String.init) ?? ""
-            if ["hide", "show", "move", "rotate", "replace", "isolate", "reset"].contains(verb) { editLog.append(c); redoLog.removeAll() }
-            else if verb == "undo", let last = editLog.popLast() { redoLog.append(last) }
-            else if verb == "redo", let next = redoLog.popLast() { editLog.append(next) }
-            else if verb == "reset-all" || verb == "reject" { editLog.removeAll(); redoLog.removeAll() }
+            if ["hide", "show", "move", "rotate", "replace", "isolate", "reset"].contains(verb) { editLog.append(c); editGroups.append(1); redoGroups.removeAll(); redoLog.removeAll() }
+            else if verb == "undo", let count = editGroups.popLast() { redoGroups.append(count); for _ in 0..<count { if let last=editLog.popLast(){redoLog.append(last)} } }
+            else if verb == "redo", let count = redoGroups.popLast() { editGroups.append(count); for _ in 0..<count { if let next=redoLog.popLast(){editLog.append(next)} } }
+            else if verb == "reset-all" || verb == "reject" { editLog.removeAll(); redoLog.removeAll(); editGroups=[];redoGroups=[] }
         }
         if name.hasPrefix("mode:"), let m = Int(name.dropFirst(5)) { nebulaMode = m }
         refreshNebula()
@@ -183,7 +199,8 @@ final class Library: ObservableObject {
     private var timer: Timer?
     private var sequence = 0
     private var pose: Object = [:]
-    private var generation = UUID()
+    private(set) var generation = UUID()
+    private(set) var editEpoch = 0
     private(set) var surfaceID=UUID()
     @Published private(set) var preparingStreet=false
     private var handoffTimer:Timer?
@@ -195,7 +212,7 @@ final class Library: ObservableObject {
             let c = try Configuration.read()
             entries = try JSONDecoder().decode([Destination].self,from:Data(contentsOf:URL(fileURLWithPath:c.catalog)))
             let preferred = ProcessInfo.processInfo.environment["FINALVERSE_STORM_SIZE"] ?? UserDefaults.standard.string(forKey: "stormRenderSize") ?? c.defaultRenderSize
-            renderSize = preferred.flatMap(RenderSize.init(rawValue:)) ?? .hd
+            renderSize = ProcessInfo.processInfo.environment["FV_NATIVE_1080"] == "1" ? .fullHD : preferred.flatMap(RenderSize.init(rawValue:)) ?? .fullHD
             config=c
         } catch { message=error.localizedDescription }
     }
@@ -616,6 +633,7 @@ final class Library: ObservableObject {
         }
     }
     func close() {
+        infinityAsk.cancel(); askOpen = false
         cancelFilm()
         surfaceID=UUID();preparingStreet=false;handoffTimer?.invalidate();handoffTimer=nil
         if retiring?.isRunning==true {retiring?.terminate()};retiring=nil
@@ -623,7 +641,7 @@ final class Library: ObservableObject {
         if process?.isRunning==true {process?.terminate()}
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
-        statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[];editLog=[];redoLog=[]
+        statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[];editLog=[];redoLog=[];editGroups=[];redoGroups=[]
         radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;exposureAuto=true;exposureLocked=false;exposureCompensation=0;displayTransform="agx";partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
@@ -648,7 +666,42 @@ final class Library: ObservableObject {
         send(flight:animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? duration:0)
     }
     var onBeijingLane: Bool { geographic && station==3 && ["earth","beijing"].contains(active?.id ?? "") }
+    var garden:Bool { active?.id=="garden-review" }
+    func gardenStep(_ distance:Double, right:Double=0) {
+        guard garden, ready, var eye=pose["eye"] as? [Double], eye.count==3,
+              let blockers=recipe["garden_blockers"] as? [[Double]], !blockers.isEmpty else{return}
+        let yaw=pose["yaw"] as? Double ?? 0
+        let x=eye[0]-sin(yaw)*distance+cos(yaw)*right
+        let z=eye[2]-cos(yaw)*distance-sin(yaw)*right
+        let path = abs(x)<=1.20 && z >= -5 && z <= 18
+        let hall = abs(x)<7.36 && z > -4.95 && z<4.16
+        let benches = abs(x)<8.0 && z>6.30 && z<7.67
+        guard path || hall || benches else{return}
+        for b in blockers {
+            guard b.count==6 else{return}
+            if abs(x-b[0])<=b[2]*0.5+0.24 && abs(z+b[1])<=b[3]*0.5+0.24 {return}
+        }
+        eye[0]=x;eye[2]=z;pose["eye"]=eye;editEpoch += 1;send(flight:0)
+    }
+    func gardenProbe(){
+        guard garden && ready else{return}
+        go(0,animated:false)
+        for _ in 0..<64 {gardenStep(0.24)}
+        let end = pose["eye"] as? [Double] ?? []
+        for _ in 0..<18 {gardenStep(0,right:0.24)}
+        let lateral = pose["eye"] as? [Double] ?? []
+        // At z=0.74 the bench begins at x=3.91. At z=-0.94 the post begins at x=3.083.
+        // The walking disc has a radius of 0.24 m. A complete step also measures 0.24 m.
+        go(0,animated:false)
+        for _ in 0..<71 {gardenStep(0.24)}
+        for _ in 0..<18 {gardenStep(0,right:0.24)}
+        let post = pose["eye"] as? [Double] ?? []
+        let ok = end.count==3 && lateral.count==3 && post.count==3 && abs(end[2]-0.74)<0.02 && abs(lateral[0]-3.6)<0.01 && abs(post[0]-2.64)<0.01
+        FileHandle.standardError.write(Data(("GARDEN route "+String(ok)+" "+String(describing:end)+" "+String(describing:lateral)+" "+String(describing:post)+"\n").utf8))
+        go(0,animated:false)
+    }
     func walk(_ distance:Double) {
+        if garden { gardenStep(distance);return }
         if captureBounds != nil { moveCapture(forward: distance); return }
         guard ready, (onBeijingLane || isInterior || flyable || active?.id=="heritage"), var eye=pose["eye"] as? [Double] else{return}
         let yaw=pose["yaw"] as? Double ?? 0

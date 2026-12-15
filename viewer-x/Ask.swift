@@ -23,6 +23,19 @@ final class InfinityAsk: ObservableObject {
     @Published var applied = Set<UUID>()
     @Published var request = ""
     private var task: Process?
+    private var token = UUID()
+    private var stamp = UUID()
+    fileprivate var identities = [String]()
+    private var epoch = 0
+    private var viewpoint = 0
+    func fresh(_ model: Library) -> Bool {
+        stamp == model.generation && epoch == model.editEpoch && viewpoint == model.station
+    }
+    private func trace(_ event: String) {
+        if ProcessInfo.processInfo.environment["FINALVERSE_CANCEL_PROBE"] == "1" {
+            FileHandle.standardError.write(Data(("SENTIENCE " + event + " " + String(ProcessInfo.processInfo.systemUptime) + "\n").utf8))
+        }
+    }
 
     static var assistant: URL? {
         let u = Bundle.main.resourceURL?.appendingPathComponent("infinity/tools/infinity/assist.py")
@@ -31,14 +44,21 @@ final class InfinityAsk: ObservableObject {
 
     func ask(_ request: String, model: Library) {
         guard !running, let script = InfinityAsk.assistant, let scene = model.scenePath else { return }
+        token = UUID(); let ticket = token
+        stamp = model.generation; epoch = model.editEpoch; viewpoint = model.station
+        let isGarden = !model.nebula
+        let place = model.active?.id ?? "local"
+        let view = model.stops.indices.contains(model.station) ? model.stops[model.station] : "local"
         running = true; answer = nil; steps = []; meta = nil; error = nil; applied = []
         let entities = model.nebulaEntities(), log = model.editLog
+        identities = entities.compactMap{$0["id"] as? String}
         let bodies = (model.nebulaStatus["bodies"] as? [Any]) ?? []
         DispatchQueue.global(qos: .utility).async {
             let out: Object
             do {
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fv-infinity-" + UUID().uuidString)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                defer { try? FileManager.default.removeItem(at: dir) }
                 let state = dir.appendingPathComponent("state.json")
                 try JSONSerialization.data(withJSONObject: ["entities": entities, "commands": log, "bodies": bodies]).write(to: state)
                 let p = Process(), pipe = Pipe(), errPipe = Pipe()
@@ -49,25 +69,69 @@ final class InfinityAsk: ObservableObject {
                     args += ["--bench", exe.appendingPathComponent("nebula-bench").path, "--shader", res.appendingPathComponent("nebula.metal").path]
                 }
                 p.arguments = args; p.standardOutput = pipe; p.standardError = errPipe
-                DispatchQueue.main.sync { self.task = p }
-                try p.run()
+                if isGarden {
+                    let home = FileManager.default.homeDirectoryForCurrentUser
+                    p.executableURL = home.appendingPathComponent("FinalProjects/_runtime/gateway/bin/python")
+                    p.arguments = [home.appendingPathComponent(".codex/worktrees/titan06a/finalverse/tools/sentience/garden_ask.py").path]
+                    p.currentDirectoryURL = dir
+                    try JSONSerialization.data(withJSONObject:["site":place,"view":view,"query":String(request.prefix(900))]).write(to:state)
+                    p.standardInput = try FileHandle(forReadingFrom: state)
+                }
+                let didStart = try DispatchQueue.main.sync { () throws -> Bool in
+                    guard self.token == ticket else {return false}
+                    try p.run(); self.task = p
+                    self.trace("worker-started pid=\(p.processIdentifier)")
+                    DispatchQueue.main.asyncAfter(deadline:.now()+45) {
+                        if self.token == ticket && self.running {self.cancel();self.error="Request timed out"}
+                    }
+                    return true
+                }
+                guard didStart else {return}
+                if ProcessInfo.processInfo.environment["FINALVERSE_CANCEL_PROBE"] == "1" {
+                    for _ in 0..<1200 {
+                        if !p.isRunning {break}
+                        if FileManager.default.fileExists(atPath:dir.appendingPathComponent("first-token").path) {
+                            DispatchQueue.main.sync {
+                                guard self.token == ticket else{return}
+                                self.trace("first-token"); self.cancel()
+                            }
+                            break
+                        }
+                        Thread.sleep(forTimeInterval:0.005)
+                    }
+                }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                try? FileManager.default.removeItem(at: dir)
+                self.trace("worker-exit code=\(p.terminationStatus)")
                 guard p.terminationStatus == 0, let o = try JSONSerialization.jsonObject(with: data) as? Object else {
                     let e = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                     throw NSError(domain: "INFINITY", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: p.terminationReason == .uncaughtSignal ? "Stopped" : String(e.suffix(400))])
                 }
                 out = o
             } catch {
-                DispatchQueue.main.async { self.running = false; self.task = nil; self.error = error.localizedDescription }
+                DispatchQueue.main.async { guard self.token == ticket else { self.trace("obsolete-error-discarded");return }; self.running = false; self.task = nil; self.error = error.localizedDescription }
                 return
             }
-            DispatchQueue.main.async { self.running = false; self.task = nil; self.show(out) }
+            DispatchQueue.main.async {
+                guard self.token == ticket else {self.trace("obsolete-answer-discarded");return}
+                self.running = false; self.task = nil
+                guard self.fresh(model) else {self.error = "The view changed. Please ask again.";return}
+                self.show(out)
+            }
         }
     }
 
-    func cancel() { task?.terminate() }
+    func cancel() {
+        token = UUID()
+        let old = task
+        if let old = old, old.isRunning {
+            trace("cancel-requested"); old.terminate()
+            DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+                if old.isRunning { Darwin.kill(old.processIdentifier, SIGKILL) }
+            }
+        }
+        running = false; task = nil; answer = nil; steps = []; applied = []; meta = nil; error = nil
+    }
 
     private func show(_ o: Object) {
         if let e = o["error"] as? String { error = e; return }
@@ -87,6 +151,7 @@ final class InfinityAsk: ObservableObject {
         let secs = rounds.compactMap { (($0["telemetry"] as? Object)?["wall_s"] as? NSNumber)?.doubleValue }.reduce(0, +)
             + ((((o["answer_telemetry"] as? Object)?["wall_s"]) as? NSNumber)?.doubleValue ?? 0)
         let grounded = (o["grounded"] as? Bool) == true
+        if rounds.isEmpty { meta = "Local model · Unverified answer · Read only";return }
         meta = String(format: "%@ · %d planning round%@ · %.0f s · %@", (o["model"] as? String) ?? "local model", rounds.count, rounds.count == 1 ? "" : "s", secs,
                       grounded ? "answer checked against results" : "answer not fully grounded: read the steps")
     }
@@ -101,20 +166,29 @@ struct AskPanel: View {
             HStack {
                 Label("Ask INFINITY", systemImage: "sparkles").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(askAccent)
                 Spacer()
-                Button { open = false } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary)
+                Button { ask.cancel(); open = false } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
-                TextField("Ask about this room or request an edit", text: $ask.request).textFieldStyle(.roundedBorder)
+                TextField("Ask about this place · 问问这里", text: $ask.request).textFieldStyle(.roundedBorder)
                     .onSubmit { if !ask.request.isEmpty { ask.ask(ask.request, model: model) } }.disabled(ask.running)
                 if ask.running { Button("Stop") { ask.cancel() } }
                 else { Button("Ask") { ask.ask(ask.request, model: model) }.disabled(ask.request.isEmpty).keyboardShortcut(.return, modifiers: .command) }
             }
             if ask.running {
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Planning with the local model and checking against the room… usually under a minute, longer when it measures the floor first").font(.system(size: 11)).foregroundStyle(.secondary) }
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Consulting the local model…").font(.system(size: 11)).foregroundStyle(.secondary) }
             }
             if let e = ask.error { Text(e).font(.system(size: 11.5)).foregroundStyle(.orange).lineLimit(4) }
             if let a = ask.answer { Text(a).font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true) }
             if !ask.steps.isEmpty {
+                let proposed=ask.steps.filter{!$0.commands.isEmpty}
+                if proposed.count > 1 && ask.applied.isEmpty {
+                    Button("Apply captured edits together") {
+                        guard ask.fresh(model), model.applyProposal(proposed.flatMap{$0.commands},expected:ask.identities) else {
+                            ask.error="This selection cannot be applied as one captured edit.";return
+                        }
+                        ask.applied.formUnion(proposed.map{$0.id})
+                    }
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(ask.steps) { s in step(s) }
@@ -137,7 +211,7 @@ struct AskPanel: View {
                 if !s.commands.isEmpty {
                     if isApplied(s) { Text("Applied").font(.system(size: 11, weight: .medium)).foregroundStyle(askAccent) }
                     else {
-                        Button("Apply") { s.commands.forEach { model.nebulaAction($0) }; ask.applied.insert(s.id) }
+                        Button("Apply") { guard ask.fresh(model) else {ask.error="Stale proposal. Ask again.";return}; guard model.applyProposal(s.commands,expected:ask.identities) else {ask.error="Candidate edit refused.";return}; ask.applied.insert(s.id) }
                             .font(.system(size: 11.5, weight: .medium)).help(s.commands.joined(separator: "  "))
                     }
                 }
