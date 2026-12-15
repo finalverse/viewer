@@ -11,8 +11,11 @@ final class Worldseed: ObservableObject {
     static let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
     static let evidence = projects.appendingPathComponent("_evidence/worldseed")
     static let auroraOptions = ["aurora-botanical", "aurora-grove"]
-    static let options = ["grove", "court", "tide"] + auroraOptions
+    static let options = ["grove", "court", "tide"] + auroraOptions + ["promethean-grove", "promethean-soffit"]
     static func reviewFolder(_ id: String) -> URL {
+        if ["promethean-grove", "promethean-soffit"].contains(id) {
+            return projects.appendingPathComponent("_evidence/promethean/viewer").appendingPathComponent(id)
+        }
         if auroraOptions.contains(id) {
             return projects.appendingPathComponent("_evidence/aurora/viewer").appendingPathComponent(id)
         }
@@ -221,9 +224,11 @@ struct DistrictReview: View {
                 Text("Private proposals").foregroundStyle(.secondary)
                 Button("Done"){dismiss()}.keyboardShortcut(.cancelAction)
             }
-            HStack(spacing:10) {
-                ForEach(options) { item in tile(item.id,item.title,preview(item.id)) }
-                if let image=seed.image { tile("_draft","Your draft",image) }
+            ScrollView(.horizontal) {
+                HStack(spacing:10) {
+                    ForEach(options) { item in tile(item.id,item.title,preview(item.id)).frame(width:160) }
+                    if let image=seed.image { tile("_draft","Your draft",image).frame(width:160) }
+                }
             }
             ZStack {
                 Color.black

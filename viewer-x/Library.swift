@@ -726,6 +726,9 @@ final class Library: ObservableObject {
     // Match actual Metal presentation log sequence values to the requested poses.
     private func startWalkthrough() {
         let start = ProcessInfo.processInfo.systemUptime
+        let isPromethean = active?.id.hasPrefix("promethean-") == true
+        let routeStart = isPromethean ? 12.6 : 22.0
+        let routeLength = isPromethean ? 18.5 : 22.0
         var output: FileHandle?
         if let file=ProcessInfo.processInfo.environment["WORLDSEED_ROUTE_LOG"],
            !FileManager.default.fileExists(atPath:file),
@@ -743,7 +746,7 @@ final class Library: ObservableObject {
             let elapsed = now - start
             guard elapsed <= 22 else { t.invalidate(); self.districtWalkTimer=nil; return }
             // 11 seconds per leg. Pan to either side without leaving the accessible aisle.
-            let z = 11.0 + 11.0 * cos(elapsed * .pi / 11)
+            let z = routeStart - routeLength * 0.5 * (1 - cos(elapsed * .pi / 11))
             let yaw = 0.45 * sin(elapsed * 0.73)
             let step = min(0.1, max(-0.1,eye[2]-z))
             self.pose["yaw"] = yaw
