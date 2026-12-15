@@ -10,7 +10,14 @@ final class Worldseed: ObservableObject {
     }
     static let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
     static let evidence = projects.appendingPathComponent("_evidence/worldseed")
-    static let options = ["grove", "court", "tide"]
+    static let auroraOptions = ["aurora-botanical", "aurora-grove"]
+    static let options = ["grove", "court", "tide"] + auroraOptions
+    static func reviewFolder(_ id: String) -> URL {
+        if auroraOptions.contains(id) {
+            return projects.appendingPathComponent("_evidence/aurora/viewer").appendingPathComponent(id)
+        }
+        return evidence.appendingPathComponent(id)
+    }
     static let comparisonOptions = options + ["garden-review"]
     static let launcher = projects.appendingPathComponent("_workspace/scripts/fv-worldseed")
     var generationAvailable: Bool { FileManager.default.isExecutableFile(atPath: Self.launcher.path) }
@@ -168,7 +175,7 @@ struct DistrictReview: View {
 
     private func preview(_ id: String) -> NSImage? {
         guard Worldseed.options.contains(id) else { return nil }
-        return NSImage(contentsOf: Worldseed.evidence.appendingPathComponent(id + "/storm.png"))
+        return NSImage(contentsOf: Worldseed.reviewFolder(id).appendingPathComponent("storm.png"))
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:8) {

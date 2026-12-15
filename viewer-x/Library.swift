@@ -356,7 +356,7 @@ final class Library: ObservableObject {
         guard let c=config else{return}
         recipe=try readObject(url); scene=url
         if district {
-            let folder = Worldseed.evidence.appendingPathComponent(isDraft ? "draft" : item.id)
+            let folder = Worldseed.reviewFolder(isDraft ? "draft" : item.id)
             let data = try readObject(folder.appendingPathComponent("collision.json"))
             guard data["units"] as? String == "m",
                   let blockers=data["blockers"] as? [[Double]], !blockers.isEmpty,
@@ -834,6 +834,11 @@ final class Library: ObservableObject {
         sequence+=1
         var p=pose;p["flight_s"]=flight
         if radianceEngine != nil {
+            if active?.id == "aurora-grove",
+               let scale = recipe["aurora_sky_scale"] as? Double,
+               scale.isFinite, (1.0...1.55).contains(scale) {
+                p["sky_scale"] = scale
+            }
             p["lamp_left"]=lampLeft;p["blue_wall"]=blueWall;p["lamp_power"]=lampPower;p["light_component"]=component
             p["photon_state"]=photonState
             p["lamp_offset"]=lampOffset
