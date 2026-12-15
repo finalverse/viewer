@@ -291,17 +291,65 @@ struct Storage:View{
         }.padding(26).frame(width:480)
     }
 }
+// This view opens only already configured local review packs. It does not
+// call a generator, write a world, or confer publication authority.
+private struct WorldseedReview: View {
+    let drafts: [Destination]
+    let onOpen: (Destination) -> Void
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Label("WORLDSEED · Private review", systemImage: "leaf")
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text("Choose a local design to open. Nothing is published.")
+                .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(drafts) { draft in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(draft.title).font(.headline)
+                        Text(draft.summary).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Button("Open draft") {
+                            dismiss()
+                            onOpen(draft)
+                        }.accessibilityLabel("Open " + draft.title)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 126, alignment: .topLeading)
+                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 560)
+    }
+}
+
 @main struct ViewerApp:App{
     init() { umask(0o077) }
     @StateObject var model=Library()
     @State var storage=false
     @StateObject var infinity=InfinityReview()
     @State var review=false
+    @State private var worldseedReview = false
+    private var worldseedDrafts: [Destination] {
+        ["grove", "court", "tide"].compactMap { id in
+            model.entries.first { $0.id == id && $0.edition.hasPrefix("WORLDSEED") }
+        }
+    }
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
             Group{
                 if let d=model.active {Journey(model:model,item:d)} else {Home(model:model,storage:$storage)}
             }.preferredColorScheme(.dark).frame(minWidth:690,minHeight:470)
+            .sheet(isPresented: $worldseedReview) {
+                WorldseedReview(drafts: worldseedDrafts) { model.open($0) }
+                    .preferredColorScheme(.dark)
+            }
             .sheet(isPresented:$storage){Storage(model:model).preferredColorScheme(.dark)}
             .sheet(isPresented:$review){InfinityReviewView(review:infinity).preferredColorScheme(.dark)}
             .alert("Finalverse Viewer",isPresented:Binding(get:{model.message != nil},set:{if !$0 {model.message=nil}})){Button("OK"){model.message=nil}} message:{Text(model.message ?? "")}
@@ -310,11 +358,14 @@ struct Storage:View{
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
                 if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}
+                if a.contains("--worldseed"), !worldseedDrafts.isEmpty { worldseedReview = true }
                 if a.contains("--infinity-review") {review=true}
             }
         }.defaultSize(width:1120,height:780).commands{
             CommandGroup(replacing:.newItem){}
             CommandMenu("Reality"){
+                Button("Compare WORLDSEED drafts…") { worldseedReview = true }
+                    .disabled(worldseedDrafts.isEmpty)
                 Button("Reality library"){model.close()}.keyboardShortcut("l",modifiers:.command)
                 Button("Import pack…"){model.loadFile()}.keyboardShortcut("o",modifiers:.command)
                 Button("Manage storage…"){storage=true;model.manage("status")}
