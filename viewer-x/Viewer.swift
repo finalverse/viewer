@@ -94,6 +94,9 @@ struct Home:View {
         VStack(spacing:0){
             HStack {
                 Wordmark()
+                if model.hasDistrict {
+                    Button {model.districtOpen=true} label: {Label("Worldseed",systemImage:"leaf")}
+                }
                 Spacer()
                 HStack(spacing:6){Image(systemName:"magnifyingglass");TextField("Find a destination",text:$query).textFieldStyle(.plain)}
                     .padding(.vertical,7).padding(.horizontal,11).frame(width:190).background(.white.opacity(0.06),in:Capsule())
@@ -184,6 +187,10 @@ struct Journey:View {
                     Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
                     Divider().frame(height:18)
                     Text(item.title).font(.headline)
+                    if model.district {
+                        Button {model.districtOpen=true} label:{Label("Compare",systemImage:"rectangle.split.3x1")}
+                        Text("Proposal").font(.caption).foregroundStyle(accent)
+                    }
                     if !model.nebula && model.ready {
                         Button {model.askOpen.toggle()} label:{Label("Ask INFINITY",systemImage:"sparkles")}
                           .keyboardShortcut("i",modifiers:.command)
@@ -323,15 +330,19 @@ struct Storage:View{
     @State var storage=false
     @StateObject var infinity=InfinityReview()
     @State var review=false
+    @StateObject var seed=Worldseed()
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
             Group{
                 if let d=model.active {Journey(model:model,item:d)} else {Home(model:model,storage:$storage)}
             }.preferredColorScheme(.dark).frame(minWidth:690,minHeight:470)
+            .sheet(isPresented:$model.districtOpen) {
+                DistrictReview(library:model,seed:seed).preferredColorScheme(.dark)
+            }
             .sheet(isPresented:$storage){Storage(model:model).preferredColorScheme(.dark)}
             .sheet(isPresented:$review){InfinityReviewView(review:infinity).preferredColorScheme(.dark)}
             .alert("Finalverse Viewer",isPresented:Binding(get:{model.message != nil},set:{if !$0 {model.message=nil}})){Button("OK"){model.message=nil}} message:{Text(model.message ?? "")}
-            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in model.close()}
+            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in seed.cancel();model.close()}
             .onAppear {
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
@@ -344,11 +355,13 @@ struct Storage:View{
                         model.infinityAsk.ask("Give a detailed extended tour of the garden in 20 paragraphs.",model:model)
                     }
                 }
+                if a.contains("--worldseed") {model.districtOpen=true}
                 if a.contains("--infinity-review") {review=true}
             }
         }.defaultSize(width:1120,height:780).commands{
             CommandGroup(replacing:.newItem){}
             CommandMenu("Reality"){
+                Button("Compare districts…"){model.districtOpen=true}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(!model.hasDistrict)
                 Button("Reality library"){model.close()}.keyboardShortcut("l",modifiers:.command)
                 Button("Import pack…"){model.loadFile()}.keyboardShortcut("o",modifiers:.command)
                 Button("Manage storage…"){storage=true;model.manage("status")}

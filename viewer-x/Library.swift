@@ -48,6 +48,10 @@ final class Library: ObservableObject {
         renderSize = size
         UserDefaults.standard.set(size.rawValue, forKey: "stormRenderSize")
     }
+    @Published var districtOpen = false
+    var hasDistrict: Bool { entries.contains { Worldseed.options.contains($0.id) } }
+    private var isDraft = false
+    var district: Bool { isDraft || Worldseed.options.contains(active?.id ?? "") }
     @Published var entries = [Destination]()
     @Published var active: Destination?
     @Published var ready = false
@@ -237,14 +241,14 @@ final class Library: ObservableObject {
         if active?.id == "interior" {return ["Interior","Survey"]}
         return ["Pavilion","Approach"]
     }
-    func manage(_ action:String, _ args:[String]=[], done:@escaping (Object)->Void = {_ in}) {
+    func manage(_ action:String, _ args:[String]=[], catalog: URL?=nil, done:@escaping (Object)->Void = {_ in}) {
         guard let c=config else {return}
         let script=Bundle.main.resourceURL!.appendingPathComponent("realitypack.py")
         worker.async {
             do {
                 let task=Process(), output=Pipe()
                 task.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
-                task.arguments=[script.path,action,"--catalog",c.catalog,"--pid",String(ProcessInfo.processInfo.processIdentifier)]+args
+                task.arguments=[script.path,action,"--catalog",catalog?.path ?? c.catalog,"--pid",String(ProcessInfo.processInfo.processIdentifier)]+args
                 if let path=ProcessInfo.processInfo.environment["FINALVERSE_PACK_LIBRARY"] {task.arguments! += ["--library",path]}
                 task.standardOutput=output; task.standardError=output
                 try task.run()
@@ -256,12 +260,13 @@ final class Library: ObservableObject {
             } catch {DispatchQueue.main.async {self.busy=false;self.preparingStreet=false;self.message=error.localizedDescription}}
         }
     }
-    func open(_ item:Destination) {
+    func open(_ item:Destination, draft: Bool = false) {
         close()
+        isDraft = draft
         if item.id=="photon-lab" {photonState=4}
         let token=generation
         active=item; busy=true
-        manage("open",["--pack",item.id]) { state in
+        manage("open",["--pack",item.id], catalog: draft ? Worldseed.draftCatalog : nil) { state in
             guard self.generation==token, let path=state["scene"] as? String else{return}
             do {try self.launch(URL(fileURLWithPath:path),item:item)} catch {self.message=error.localizedDescription;self.close()}
         }
@@ -347,6 +352,16 @@ final class Library: ObservableObject {
     private func launch(_ url:URL,item:Destination) throws {
         guard let c=config else{return}
         recipe=try readObject(url); scene=url
+        if district {
+            let folder = Worldseed.evidence.appendingPathComponent(isDraft ? "draft" : item.id)
+            let data = try readObject(folder.appendingPathComponent("collision.json"))
+            guard data["units"] as? String == "m",
+                  let blockers=data["blockers"] as? [[Double]], !blockers.isEmpty,
+                  blockers.allSatisfy({ $0.count == 6 && $0.allSatisfy({$0.isFinite}) && $0[2] > 0 && $0[3] > 0 }) else {
+                throw LibraryError.message("Missing district walk geometry.")
+            }
+            recipe["garden_blockers"] = blockers
+        }
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent("fv-viewer-"+UUID().uuidString)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         root=folder
@@ -470,6 +485,10 @@ final class Library: ObservableObject {
         if retiring?.isRunning==true {retiring?.terminate()}
         retiring=nil
         ready=true;busy=false
+        if district && CommandLine.arguments.contains("--worldseed-walk") {
+            startWalkthrough()
+            return
+        }
         if reviewing && atlasReview && active?.id=="earth",let street=entries.first(where:{$0.id=="heritage"}){
             let token=generation
             DispatchQueue.main.asyncAfter(deadline:.now()+3){if self.generation==token {self.flyToStreet(street)}}
@@ -633,7 +652,7 @@ final class Library: ObservableObject {
         }
     }
     func close() {
-        infinityAsk.cancel(); askOpen = false
+        infinityAsk.cancel(); askOpen = false; isDraft=false
         cancelFilm()
         surfaceID=UUID();preparingStreet=false;handoffTimer?.invalidate();handoffTimer=nil
         if retiring?.isRunning==true {retiring?.terminate()};retiring=nil
@@ -666,7 +685,7 @@ final class Library: ObservableObject {
         send(flight:animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? duration:0)
     }
     var onBeijingLane: Bool { geographic && station==3 && ["earth","beijing"].contains(active?.id ?? "") }
-    var garden:Bool { active?.id=="garden-review" }
+    var garden:Bool { district || active?.id=="garden-review" }
     func gardenStep(_ distance:Double, right:Double=0) {
         guard garden, ready, var eye=pose["eye"] as? [Double], eye.count==3,
               let blockers=recipe["garden_blockers"] as? [[Double]], !blockers.isEmpty else{return}
@@ -676,12 +695,44 @@ final class Library: ObservableObject {
         let path = abs(x)<=1.20 && z >= -5 && z <= 18
         let hall = abs(x)<7.36 && z > -4.95 && z<4.16
         let benches = abs(x)<8.0 && z>6.30 && z<7.67
-        guard path || hall || benches else{return}
+        if district {
+            guard abs(x) <= 25, abs(z) <= 24 else {return}
+        } else if !(path || hall || benches) {return}
         for b in blockers {
             guard b.count==6 else{return}
+            if district && (b[4] > 1.9 || b[5] < 0.02) {continue}
             if abs(x-b[0])<=b[2]*0.5+0.24 && abs(z+b[1])<=b[3]*0.5+0.24 {return}
         }
         eye[0]=x;eye[2]=z;pose["eye"]=eye;editEpoch += 1;send(flight:0)
+    }
+    // Share the same collision checks and camera submission path as manual walking.
+    // Match actual Metal presentation log sequence values to the requested poses.
+    private func startWalkthrough() {
+        let start = ProcessInfo.processInfo.systemUptime
+        var output: FileHandle?
+        if let file=ProcessInfo.processInfo.environment["WORLDSEED_ROUTE_LOG"],
+           !FileManager.default.fileExists(atPath:file),
+           FileManager.default.createFile(atPath:file, contents:Data("uptime,sequence,x,y,z,yaw\n".utf8)) {
+            output = FileHandle(forWritingAtPath:file)
+        }
+        let routeLog = output
+        let token = generation
+        timer = Timer.scheduledTimer(withTimeInterval:1.0/80, repeats:true) { [weak self] t in
+            guard let self, self.generation == token, let eye=self.pose["eye"] as? [Double],
+                  eye.count == 3 else { t.invalidate();return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsed = now - start
+            // 11 seconds per leg. Pan to either side without leaving the accessible aisle.
+            let z = 11.0 + 11.0 * cos(elapsed * .pi / 11)
+            let yaw = 0.45 * sin(elapsed * 0.73)
+            let step = min(0.1, max(-0.1,eye[2]-z))
+            self.pose["yaw"] = yaw
+            self.gardenStep(step*cos(yaw),right:step*sin(yaw))
+            if let output=routeLog, let e=self.pose["eye"] as? [Double] {
+                let row = "\(now),\(self.cameraSequence),\(e[0]),\(e[1]),\(e[2]),\(yaw)\n"
+                try? output.write(contentsOf:Data(row.utf8))
+            }
+        }
     }
     func gardenProbe(){
         guard garden && ready else{return}
