@@ -51,6 +51,9 @@ final class Library: ObservableObject {
     @Published var districtOpen = false
     var hasDistrict: Bool { entries.contains { Worldseed.options.contains($0.id) } }
     private var isDraft = false
+    private var districtNavigation: WorldseedNavigation?
+    private var districtWalkTimer: Timer?
+    private var switchProbeIndex = 0
     var district: Bool { isDraft || Worldseed.options.contains(active?.id ?? "") }
     @Published var entries = [Destination]()
     @Published var active: Destination?
@@ -360,6 +363,10 @@ final class Library: ObservableObject {
                   blockers.allSatisfy({ $0.count == 6 && $0.allSatisfy({$0.isFinite}) && $0[2] > 0 && $0[3] > 0 }) else {
                 throw LibraryError.message("Missing district walk geometry.")
             }
+            guard let navigation = WorldseedNavigation(authored: blockers) else {
+                throw LibraryError.message("Invalid district collision geometry.")
+            }
+            districtNavigation = navigation
             recipe["garden_blockers"] = blockers
         }
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent("fv-viewer-"+UUID().uuidString)
@@ -485,6 +492,13 @@ final class Library: ObservableObject {
         if retiring?.isRunning==true {retiring?.terminate()}
         retiring=nil
         ready=true;busy=false
+        if isDraft && CommandLine.arguments.contains("--horizon-draft-smoke") {
+            FileHandle.standardError.write(Data("HORIZON generated draft presented\n".utf8))
+        }
+        if CommandLine.arguments.contains("--horizon-switch-smoke") {
+            runSwitchProbe()
+            return
+        }
         if district && CommandLine.arguments.contains("--worldseed-walk") {
             startWalkthrough()
             return
@@ -653,6 +667,7 @@ final class Library: ObservableObject {
     }
     func close() {
         infinityAsk.cancel(); askOpen = false; isDraft=false
+        districtWalkTimer?.invalidate(); districtWalkTimer=nil; districtNavigation=nil
         cancelFilm()
         surfaceID=UUID();preparingStreet=false;handoffTimer?.invalidate();handoffTimer=nil
         if retiring?.isRunning==true {retiring?.terminate()};retiring=nil
@@ -690,17 +705,19 @@ final class Library: ObservableObject {
         guard garden, ready, var eye=pose["eye"] as? [Double], eye.count==3,
               let blockers=recipe["garden_blockers"] as? [[Double]], !blockers.isEmpty else{return}
         let yaw=pose["yaw"] as? Double ?? 0
+        if district {
+            guard let next = districtNavigation?.move(eye:eye,yaw:yaw,forward:distance,right:right) else {return}
+            pose["eye"]=next; editEpoch += 1; send(flight:0)
+            return
+        }
         let x=eye[0]-sin(yaw)*distance+cos(yaw)*right
         let z=eye[2]-cos(yaw)*distance-sin(yaw)*right
         let path = abs(x)<=1.20 && z >= -5 && z <= 18
         let hall = abs(x)<7.36 && z > -4.95 && z<4.16
         let benches = abs(x)<8.0 && z>6.30 && z<7.67
-        if district {
-            guard abs(x) <= 25, abs(z) <= 24 else {return}
-        } else if !(path || hall || benches) {return}
+        guard path || hall || benches else{return}
         for b in blockers {
             guard b.count==6 else{return}
-            if district && (b[4] > 1.9 || b[5] < 0.02) {continue}
             if abs(x-b[0])<=b[2]*0.5+0.24 && abs(z+b[1])<=b[3]*0.5+0.24 {return}
         }
         eye[0]=x;eye[2]=z;pose["eye"]=eye;editEpoch += 1;send(flight:0)
@@ -714,14 +731,17 @@ final class Library: ObservableObject {
            !FileManager.default.fileExists(atPath:file),
            FileManager.default.createFile(atPath:file, contents:Data("uptime,sequence,x,y,z,yaw\n".utf8)) {
             output = FileHandle(forWritingAtPath:file)
+            try? output?.seekToEnd()
         }
         let routeLog = output
         let token = generation
-        timer = Timer.scheduledTimer(withTimeInterval:1.0/80, repeats:true) { [weak self] t in
+        districtWalkTimer?.invalidate()
+        districtWalkTimer = Timer.scheduledTimer(withTimeInterval:1.0/60, repeats:true) { [weak self] t in
             guard let self, self.generation == token, let eye=self.pose["eye"] as? [Double],
                   eye.count == 3 else { t.invalidate();return }
             let now = ProcessInfo.processInfo.systemUptime
             let elapsed = now - start
+            guard elapsed <= 22 else { t.invalidate(); self.districtWalkTimer=nil; return }
             // 11 seconds per leg. Pan to either side without leaving the accessible aisle.
             let z = 11.0 + 11.0 * cos(elapsed * .pi / 11)
             let yaw = 0.45 * sin(elapsed * 0.73)
@@ -732,6 +752,22 @@ final class Library: ObservableObject {
                 let row = "\(now),\(self.cameraSequence),\(e[0]),\(e[1]),\(e[2]),\(yaw)\n"
                 try? output.write(contentsOf:Data(row.utf8))
             }
+        }
+    }
+    // Runs only when the owner starts a private test binary with the explicit flag.
+    private func runSwitchProbe() {
+        let itinerary = ["grove", "court", "tide", "garden-review", "grove"]
+        guard itinerary.indices.contains(switchProbeIndex),
+              active?.id == itinerary[switchProbeIndex] else {return}
+        let index = switchProbeIndex
+        FileHandle.standardError.write(Data(("HORIZON presented \(index) \(itinerary[index])\n").utf8))
+        switchProbeIndex += 1
+        guard itinerary.indices.contains(switchProbeIndex),
+              let next = entries.first(where: { $0.id == itinerary[switchProbeIndex] }) else {return}
+        let token = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.generation == token else {return}
+            self.open(next)
         }
     }
     func gardenProbe(){

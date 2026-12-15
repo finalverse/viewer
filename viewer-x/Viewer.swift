@@ -331,6 +331,26 @@ struct Storage:View{
     @StateObject var infinity=InfinityReview()
     @State var review=false
     @StateObject var seed=Worldseed()
+
+    private func runDraftSmoke(_ request: String) {
+        seed.prompt = request
+        seed.plan()
+        var submitted = false
+        let deadline = Date().addingTimeInterval(120)
+        Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { timer in
+            guard Date() < deadline else { timer.invalidate(); seed.cancel(); return }
+            guard !seed.running else {return}
+            if !submitted, let plan = seed.pendingPlan {
+                FileHandle.standardError.write(Data(("HORIZON plan reviewed " + plan.style + "\n").utf8))
+                submitted = true
+                seed.generate()
+            } else if submitted, seed.progress == "Draft ready for review.", let draft = seed.draft {
+                timer.invalidate()
+                FileHandle.standardError.write(Data("HORIZON private draft ready\n".utf8))
+                model.open(draft, draft:true)
+            }
+        }
+    }
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
             Group{
@@ -356,6 +376,10 @@ struct Storage:View{
                     }
                 }
                 if a.contains("--worldseed") {model.districtOpen=true}
+                if a.contains("--horizon-draft-smoke"),
+                   let request = ProcessInfo.processInfo.environment["FINALVERSE_PRIVATE_DRAFT_SMOKE"] {
+                    runDraftSmoke(request)
+                }
                 if a.contains("--infinity-review") {review=true}
             }
         }.defaultSize(width:1120,height:780).commands{
