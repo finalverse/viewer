@@ -13,7 +13,7 @@ final class Worldseed: ObservableObject {
     static let auroraOptions = ["aurora-botanical", "aurora-grove"]
     static let options = ["grove", "court", "tide"] + auroraOptions + ["promethean-grove", "promethean-soffit", "veritas-grove", "sylvan-dusk","trial","meadow","herbarium"]
     static func reviewFolder(_ id: String) -> URL {
-        if ["trial","meadow","herbarium"].contains(id) {return Sanctuary.root.appendingPathComponent("library/"+id+".fixture")}
+        if ["trial","meadow","herbarium"].contains(id) {return projects.appendingPathComponent("_workspace/worldgenesis/library/"+id+".fixture")}
         if id == "sylvan-dusk" {return projects.appendingPathComponent("_evidence/photon2/folio/grove")}
         if id == "veritas-grove" {
             return projects.appendingPathComponent("_evidence/veritas/viewer").appendingPathComponent(id)

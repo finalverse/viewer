@@ -182,14 +182,18 @@ struct Journey:View {
                     last=p.translation
                 }.onEnded{_ in last = .zero})
             }
-            if model.nebula && model.ready { NebulaOverlay(model:model) }
+            if model.nebula && model.ready && item.id != "montreal" { NebulaOverlay(model:model) }
             VStack{
                 HStack{
-                    Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
+                    Button{model.close()} label:{Label("Earth",systemImage:"globe.americas")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
                     Divider().frame(height:18)
                     Text(item.title).font(.headline)
+                    if item.id=="montreal" {
+                        Text("RECONSTRUCTED   /   1:1200   •   Relief ×4").font(.caption).foregroundStyle(accent)
+                    } else {
                     Button {sanctuary.visible.toggle()} label:{Label("Sanctuary",systemImage:"leaf")}
                         .keyboardShortcut("g",modifiers:.command).help("Worldgenesis · ⌘G")
+                    }
                     if model.dusk {
                         Button {model.reading(model.lampPower==1 ? 0.5 : model.lampPower==0 ? 1 : 0)} label:{
                             Label("Lamp  \(Int(model.lampPower*100))%",systemImage:model.lampPower>0 ? "lightbulb.fill":"lightbulb")
@@ -216,7 +220,7 @@ struct Journey:View {
                             if let core=item.zones["core"]{Text("Core · "+core)}
                             if let halo=item.zones["halo"]{Text("Halo · "+halo)}
                             if let frontier=item.zones["frontier"]{Text("Frontier · "+frontier)}
-                            if model.nebula, let source=model.nebulaSource {
+                            if item.id != "montreal",model.nebula, let source=model.nebulaSource {
                                 Text("Mip-NeRF 360 “room” photographs, Barron et al., CC BY 4.0. Appearance reconstructed by Storm Reality Lab (3D Gaussian splatting, 30,000 iterations, 272 training photographs).").foregroundStyle(.secondary)
                                 if let accuracy=source["accuracy"] as? String { Text("Scale · "+accuracy).font(.caption).foregroundStyle(.secondary) }
                                 Text("The red ball is an editable physical object simulated against a collision proxy derived from the reconstruction. Entity labels are model proposals awaiting review.").font(.caption).foregroundStyle(.secondary)
@@ -230,7 +234,18 @@ struct Journey:View {
                     }.padding(.horizontal,18)
                 }
                 Spacer()
-                if model.ready && model.nebula { NebulaDock(model:model).padding(.bottom,20) }
+                if model.ready && model.nebula && item.id=="montreal" {
+                    VStack(spacing:10){
+                        HStack{
+                            Button("Garden"){model.go(0)}
+                            Button("River"){model.go(1)}
+                            Divider().frame(height:16)
+                            Button("Drop marker"){model.nebulaAction("clear");model.nebulaAction("spawn:ball:0,0.6,0")}
+                            Button("Clear"){model.nebulaAction("clear")}
+                        }
+                        Text("Simulated marker   /   NASA HLS · modified Copernicus Sentinel data 2025 · Terrain Tiles").font(.caption)
+                    }.padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).padding(.bottom,22)
+                } else if model.ready && model.nebula { NebulaDock(model:model).padding(.bottom,20) }
                 else if model.ready{
                     HStack(spacing:7){
                         ForEach(Array(model.stops.enumerated()),id:\.offset){idx,name in
@@ -337,6 +352,7 @@ struct Storage:View{
     init() { umask(0o077) }
     @StateObject var model=Library()
     @StateObject var sanctuary=Sanctuary()
+    @State private var atlas=AtlasCamera()
     @State var storage=false
     @StateObject var infinity=InfinityReview()
     @State var review=false
@@ -369,7 +385,14 @@ struct Storage:View{
                         Journey(sanctuary:sanctuary,model:model,item:d)
                         if sanctuary.visible {SanctuaryPanel(g:sanctuary,model:model)}
                     }
-                } else {Home(model:model,storage:$storage)}
+                } else {
+                    GaiaView(c:atlas,g:sanctuary,survey:{sanctuary.visible=false;model.survey()}){
+                        sanctuary.call("inspect"){s in
+                            sanctuary.visible=true
+                            sanctuary.sync(model,s,open:true)
+                        }
+                    }
+                }
             }
             #if WG_REHEARSAL
             .safeAreaInset(edge:.top) { ReplayBanner() }
@@ -386,7 +409,7 @@ struct Storage:View{
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
                 #if WG_REHEARSAL
-                Task { @MainActor in await Rehearsal.shared.run(model,sanctuary) }
+                Task { @MainActor in await Rehearsal.shared.run(model,sanctuary,atlas) }
                 #endif
                 sanctuary.visible=a.contains("--worldgenesis")
                 if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}

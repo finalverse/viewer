@@ -4,7 +4,16 @@ import Foundation
 final class Sanctuary: ObservableObject {
     static let base="sylvan-dusk"
     static let projects=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
-    static let root=projects.appendingPathComponent("_workspace/worldgenesis")
+    static let root=projects.appendingPathComponent("_workspace/gaia")
+    @Published var route="Take me to a real botanical garden and explain its landscape."
+    @Published var place:Object=[:]
+    func find(_ camera:AtlasCamera){
+        call("navigate",["request":route]){info in
+            self.place=info
+            camera.diagram=true;camera.history=false;camera.offset=SIMD2(-180,-60)
+            camera.fly(940,12.5)
+        }
+    }
     @Published var visible=false
     @Published var prompt="Transform this reading garden into a botanical research sanctuary. Preserve the book and table. Improve natural light, add an accessible path, plants and environmental monitoring. Show the proposal first."
     @Published var style="meadow"
@@ -45,7 +54,7 @@ final class Sanctuary: ObservableObject {
             let request:Object=["op":op,"input":args,"schema":"finalverse.worldgenesis/1","capability":key]
             let data=try JSONSerialization.data(withJSONObject:request)
             p.executableURL=Self.projects.appendingPathComponent("_runtime/research/bin/python")
-            p.currentDirectoryURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/worktrees/worldgenesis/finalverse")
+            p.currentDirectoryURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/worktrees/gaia/finalverse")
             p.arguments=["-m",bridge]
             p.standardInput=input;p.standardOutput=out
             try p.run()
@@ -111,7 +120,7 @@ struct SanctuaryPanel:View{
         VStack(alignment:.leading,spacing:15){
             HStack{
                 Image(systemName:"leaf.fill").foregroundStyle(tint)
-                Text("WORLDGENESIS").font(.headline).tracking(1.2)
+                Text("GAIA  /  PRIVATE").font(.headline).tracking(1.2)
                 Spacer()
                 Button(g.cn ? "EN":"中文"){g.cn.toggle()}
                 Button{g.visible=false}label:{Image(systemName:"xmark")}.buttonStyle(.plain).accessibilityLabel("Hide inspector")
@@ -136,6 +145,7 @@ struct SanctuaryPanel:View{
         }message:{Text(text("Commit","提交")+" "+g.edition+" · "+String(g.token.prefix(12))+" · MutSea / WorldLine\n"+text("The original remains available. Nothing is published.","保留原始版本。不会发布。"))}
     }
     @ViewBuilder var explore:some View{
+        Text(text("Montréal reference · unregistered study","蒙特利尔参考 · 未配准设计")).font(.caption).foregroundStyle(tint)
         heading(text("ASK INFINITY","询问 INFINITY"))
         TextEditor(text:$g.prompt).font(.body).scrollContentBackground(.hidden).padding(8).frame(height:118).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
         Picker(text("Planting","种植"),selection:$g.style){
@@ -192,7 +202,7 @@ struct SanctuaryPanel:View{
                 ForEach(tests.indices,id:\.self){i in
                     HStack{Text(i==0 ? text("First","初版"):text("Revised","优化"));Spacer();Text(number(tests[i]["clear_m"])+" m").monospacedDigit()}.foregroundStyle(i==0 ? .orange:tint)
                 }
-                Text(text("Target 1.80 m · move planters outward","目标 1.80 米 · 花坛外移"))
+                Text(text("GAIA · simulated · 1.80 m target. Meadow has two more beds. Herbarium offers 0.20 m more width.","GAIA 模拟 · 目标净宽 1.80 米。草甸多两个花坛，标本园多 0.20 米净宽。"))
             }
             Button(text("Review approval…","确认批准…")){confirm=true}.buttonStyle(.borderedProminent).disabled(!ready || model.active?.id != g.edition)
         }

@@ -309,6 +309,23 @@ final class Library: ObservableObject {
             } catch {DispatchQueue.main.async {self.busy=false;self.preparingStreet=false;self.message=error.localizedDescription}}
         }
     }
+    func survey(){
+        do {
+            let pointer=Sanctuary.root.appendingPathComponent("survey-catalog")
+            let folder=Sanctuary.root.appendingPathComponent("relief").path+"/"
+            let url=URL(fileURLWithPath:try String(contentsOf:pointer,encoding:.utf8)).resolvingSymlinksInPath()
+            guard url.path.hasPrefix(folder),url.lastPathComponent=="catalog.json",
+                let item=try JSONDecoder().decode([Destination].self,from:Data(contentsOf:url)).first,item.id=="montreal" else{throw LibraryError.message("Unknown relief study")}
+            close()
+            let token=generation
+            active=item;busy=true
+            manage("open",["--pack",item.id],catalog:url){state in
+                guard self.generation==token,let path=state["scene"] as? String else{return}
+                do{try self.launch(URL(fileURLWithPath:path),item:item)}
+                catch{self.close();self.message=error.localizedDescription}
+            }
+        }catch{message=error.localizedDescription}
+    }
     func open(_ item:Destination, draft: Bool = false) {
         close()
         isDraft = draft
