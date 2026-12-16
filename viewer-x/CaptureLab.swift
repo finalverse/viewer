@@ -202,7 +202,7 @@ struct CaptureLab: View {
               HStack {
                 Text("Power")
                 Slider(value: $study.settings.power, in: 0...1)
-                Text(s.power.formatted(.percent)).monospacedDigit()
+                Text(s.power.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
               }.disabled(s.mode >= 3)
             }
             Text("Generated preview. The room keeps its captured light. Diagnostics hide the lamp.")
