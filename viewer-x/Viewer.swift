@@ -164,6 +164,7 @@ struct Home:View {
     }
 }
 struct Journey:View {
+    @ObservedObject var sanctuary:Sanctuary
     @ObservedObject var model:Library
     let item:Destination
     @State private var last=CGSize.zero
@@ -187,6 +188,8 @@ struct Journey:View {
                     Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
                     Divider().frame(height:18)
                     Text(item.title).font(.headline)
+                    Button {sanctuary.visible.toggle()} label:{Label("Sanctuary",systemImage:"leaf")}
+                        .keyboardShortcut("g",modifiers:.command).help("Worldgenesis · ⌘G")
                     if model.dusk {
                         Button {model.reading(model.lampPower==1 ? 0.5 : model.lampPower==0 ? 1 : 0)} label:{
                             Label("Lamp  \(Int(model.lampPower*100))%",systemImage:model.lampPower>0 ? "lightbulb.fill":"lightbulb")
@@ -197,7 +200,7 @@ struct Journey:View {
                         Button {model.districtOpen=true} label:{Label("Compare",systemImage:"rectangle.split.3x1")}
                         Text("Proposal").font(.caption).foregroundStyle(accent)
                     }
-                    if !model.nebula && model.ready {
+                    if !model.nebula && model.ready && model.active?.id=="sylvan-dusk" {
                         Button {model.askOpen.toggle()} label:{Label("Ask INFINITY",systemImage:"sparkles")}
                           .keyboardShortcut("i",modifiers:.command)
                           .popover(isPresented:$model.askOpen){AskPanel(model:model,ask:model.infinityAsk,open:$model.askOpen).onDisappear{model.infinityAsk.cancel()}}
@@ -333,6 +336,7 @@ struct Storage:View{
 @main struct ViewerApp:App{
     init() { umask(0o077) }
     @StateObject var model=Library()
+    @StateObject var sanctuary=Sanctuary()
     @State var storage=false
     @StateObject var infinity=InfinityReview()
     @State var review=false
@@ -360,8 +364,17 @@ struct Storage:View{
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
             Group{
-                if let d=model.active {Journey(model:model,item:d)} else {Home(model:model,storage:$storage)}
-            }.preferredColorScheme(.dark).frame(minWidth:690,minHeight:470)
+                if let d=model.active {
+                    HStack(spacing:0) {
+                        Journey(sanctuary:sanctuary,model:model,item:d)
+                        if sanctuary.visible {SanctuaryPanel(g:sanctuary,model:model)}
+                    }
+                } else {Home(model:model,storage:$storage)}
+            }
+            #if WG_REHEARSAL
+            .safeAreaInset(edge:.top) { ReplayBanner() }
+            #endif
+            .preferredColorScheme(.dark).frame(minWidth:1060,minHeight:470)
             .sheet(isPresented:$model.districtOpen) {
                 DistrictReview(library:model,seed:seed).preferredColorScheme(.dark)
             }
@@ -372,6 +385,10 @@ struct Storage:View{
             .onAppear {
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
+                #if WG_REHEARSAL
+                Task { @MainActor in await Rehearsal.shared.run(model,sanctuary) }
+                #endif
+                sanctuary.visible=a.contains("--worldgenesis")
                 if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}
                 if ProcessInfo.processInfo.environment["FINALVERSE_CANCEL_PROBE"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline:.now()+3) {

@@ -146,7 +146,7 @@ final class Library: ObservableObject {
     @Published var component=0
     @Published var lampPower=1.0
     @Published var previousPower:Double?
-    var dusk:Bool {active?.id=="sylvan-dusk" && recipe["sylvan_entity"] as? String=="reading:west:-1"}
+    var dusk:Bool {["sylvan-dusk","trial","meadow","herbarium"].contains(active?.id ?? "") && recipe["sylvan_entity"] as? String=="reading:west:-1"}
     func reading(_ power:Double) {
         guard dusk, ready, power.isFinite, (0...1).contains(power), power != lampPower else{return}
         previousPower=lampPower;lampPower=power;editEpoch+=1;send(flight:0)
@@ -161,7 +161,18 @@ final class Library: ObservableObject {
     private func filmWalk() {
         let token=generation, start=ProcessInfo.processInfo.systemUptime
         // seconds, east, height, south, yaw, pitch, vertical field
-        let stops:[[Double]]=[
+        // Follow the gap between research beds and approach around the west post.
+        let sanctuary = ["meadow","herbarium","trial"].contains(active?.id ?? "")
+        let stops:[[Double]]=sanctuary ? [
+          [0,0,1.65,12.6,0,0.035,54],[3,0.35,1.52,8.94,-0.655,-0.18,53],
+          [5.6,0.12,1.26,4.13,0.77,-0.33,54],[8,0,1.54,0.72,1.40,-0.09,63],
+          [11,-4.80,1.55,0.72,0.65,0.08,63],[12.5,-5.36,1.55,1.56,0.19,0.12,63],
+          [15,-5.84,1.36,-0.12,0,-0.405,55],[17,-5.84,1.36,-0.12,0,-0.405,55],
+          [19,-6.34,1.46,0.15,-0.31,0.57,64],[21,-6.34,1.46,0.15,-0.31,0.57,64],
+          [24,-5.36,1.55,1.56,0.19,0.12,63],[25.5,-4.8,1.55,0.72,0.65,0.08,63],
+          [29,0,1.54,0.72,1.4,-0.09,63],[32,0,1.6,5,0.32,0.035,56],
+          [35,0,1.65,12.6,0,0.035,54]
+        ] : [
           [0,0,1.65,12.6,0,0.05,54],[5,0,1.65,2.6,0.85,0.04,60],
           [9,-5.36,1.55,1.56,0.19,0.12,63],[11,-5.36,1.55,1.56,0.19,0.12,63],
           [14,-5.84,1.36,-0.12,0,-0.405,55],[16,-5.84,1.36,-0.12,0,-0.405,55],

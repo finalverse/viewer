@@ -26,7 +26,11 @@ if [[ -n "${FINALVERSE_INFINITY_SOURCE:-}" ]]; then   # tools/infinity of the fi
     mkdir -p "$app/Contents/Resources/infinity/tools/infinity"
     for f in __init__ assist reality planner; do cp "$FINALVERSE_INFINITY_SOURCE/$f.py" "$app/Contents/Resources/infinity/tools/infinity/"; done
 fi
-xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Worldseed.swift WorldseedNavigation.swift Nebula.swift Infinity.swift Ask.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+testOptions=()
+if [[ "${WG_BUILD_REHEARSAL:-0}" == "1" ]]; then
+    testOptions=(-D WG_REHEARSAL Rehearsal.swift -framework ScreenCaptureKit -framework CoreMedia)
+fi
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Worldseed.swift WorldseedNavigation.swift Nebula.swift Infinity.swift Ask.swift Sanctuary.swift ${testOptions[@]+"${testOptions[@]}"} "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"
 python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'
