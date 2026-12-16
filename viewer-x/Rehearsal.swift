@@ -60,55 +60,63 @@ final class CaptureDelegate:NSObject,SCRecordingOutputDelegate {
             event("01   /   Living Earth")
             await pause(2400)
             event("02   /   Montréal     •     From orbit to the botanical garden")
-            camera.approach(172,17);await pause(18100)
+            camera.approach(29,14);await pause(15100)
             guard camera.localReady else{exit(19)}
             await ready()
-            event("03   /   Inspect a mapped footprint")
-            camera.approach(36,5);await pause(5600)
-            camera.pick(CGPoint(x:560,y:360),CGSize(width:1120,height:720))
-            guard camera.selected=="building-174366410-4afd705fd2e6" else{exit(22)}
-            event("04   /   INFINITY     •     Evidence and surroundings")
-            g.cityAsk(camera);await ready();await pause(4200)
-            event("05   /   Lac de rêve     •     Generated architecture")
-            g.studyOpen=false
-            for n in 1...95 {camera.yaw=0.43*Double(n)/95;camera.pitch = -0.18*Double(n)/95;camera.range=36-7*Double(n)/95;await pause(47)}
+            event("03   /   Lac de rêve     •     Authored garden")
+            g.studyOpen=false;camera.viewpoint(2)
             await pause(2400)
-            for n in 1...80 {camera.yaw=0.43-0.36*Double(n)/80;camera.range=29-10*Double(n)/80;await pause(44)}
-            await pause(1300)
-            event("06   /   East walk     •     One summer sun angle")
-            g.cityAnswer="";g.studyOpen=true;camera.viewpoint(4);await pause(3700)
-            event("07   /   Generate alternatives within the mapped constraints")
-            g.cityQuestion="Compare shade and walking routes for a greener garden."
-            g.cityAsk(camera);await ready();await pause(2900)
-            event("08   /   Grove     •     Keep the path")
-            g.alternative(camera,"grove");await ready();await pause(3900)
-            event("09   /   Link     •     Shorten the walk")
-            g.alternative(camera,"link");await ready();await pause(3900)
-            event("10   /   Native preview under the canopy")
-            g.studyOpen=false;camera.viewpoint(5);await pause(3700);g.studyOpen=true;camera.viewpoint(4);await pause(1300)
-            event("11   /   Synthetic approval     •     Disposable world only")
-            guard !g.pendingCity.isEmpty else{exit(16)}
-            await pause(1800)
-            g.decideCity(camera,true);await ready()
-            event("12   /   MutSea     •     Private test revision 2")
-            guard let head=g.cityState["head"] as? String,g.cityState["revision"] as? Int==2 else{exit(17)}
+            for _ in 1...91 {camera.yaw += 0.0031;camera.pitch -= 0.0005;await pause(43)}
+            event("04   /   Select the pavilion path")
+            g.resetStudy(camera);await ready()
+            guard !g.record.isEmpty && g.saved=="Original" else{exit(21)}
+            await pause(3000)
+            event("05   /   INFINITY     •     Compare the two placements")
+            g.compare9(camera);await ready()
+            guard !g.analysis.isEmpty else{exit(22)}
+            await pause(4500)
+            camera.option="West";camera.comparison=true
+            event("06   /   West     •     All three sightlines blocked")
+            await pause(3500)
+            camera.option="Shifted"
+            event("07   /   Move 1.15 m     •     Sightlines clear")
+            await pause(3500)
+            camera.option="East"
+            event("08   /   East     •     Full test patch in shade")
+            await pause(3400)
+            camera.comparison=false;camera.guides=false
+            for n in 1...96 {camera.angle=0.46*sin(Double(n)*Double.pi/96);camera.elevation = -0.22*sin(Double(n)*Double.pi/96);await pause(41)}
+            camera.guides=true;g.preview9(camera);await ready()
+            guard !g.authorization.isEmpty else{exit(16)}
+            event("09   /   Prepare East     •     No change until approval")
+            await pause(2900)
+            g.confirm9(camera,true);await ready()
+            guard g.saved=="East" else{exit(17)}
+            let head=g.currentHead
+            event("10   /   MutSea     •     Private test revision 2")
             await pause(2400)
-            event("13   /   WorldLine     •     Revisit original")
-            g.alternative(camera,"original");await ready();await pause(2900)
-            g.decideCity(camera,false);await ready()
-            event("14   /   Restart coordinator     •     Check world and revision")
-            g.timeline(camera);await ready()
-            guard g.cityState["head"] as? String==head,camera.scenario=="link" else{exit(18)}
-            await pause(2300)
-            event("15   /   INFINITY     •     Compare tradeoffs")
-            g.cityQuestion="Explain the shade tradeoffs of Link and Grove."
-            g.cityAsk(camera);await ready();await pause(3300)
-            event("16   /   Restore the original in the disposable world")
-            g.alternative(camera,"original");await ready();g.decideCity(camera,true);await ready()
-            guard g.cityState["revision"] as? Int==3,camera.scenario=="original" else{exit(19)}
-            camera.viewpoint(2);g.studyOpen=false;await pause(3300)
-            event("17   /   Return to Montréal     •     Owner review separate")
-            camera.leave();await pause(6200)
+            g.resetStudy(camera);await ready()
+            guard head==g.currentHead && g.saved=="East" else{exit(18)}
+            event("11   /   Reopen saved revision     •     Verify East")
+            await pause(2450)
+            event("12   /   WorldLine     •     Separate restoration plan")
+            camera.option="Original";g.preview9(camera);await ready()
+            guard !g.authorization.isEmpty else{exit(20)}
+            await pause(2750)
+            g.confirm9(camera,true);await ready()
+            guard g.saved=="Original" && g.record["revision"] as? Int==3 else{exit(19)}
+            event("13   /   Revision 3     •     Original restored")
+            await pause(2600)
+            event("14   /   TUM RGB-D     •     Independent depth capture")
+            g.resetStudy(camera,true);await ready()
+            await pause(2400)
+            g.compare9(camera);await ready()
+            for n in 1...100 {camera.angle=0.13*sin(Double(n)*Double.pi/100);camera.distance=1+0.15*sin(Double(n)*Double.pi/100);await pause(44)}
+            event("15   /   Unregistered route     •     Saving disabled")
+            await pause(3400)
+            camera.observed=false;camera.decision=false;camera.viewpoint(2);g.studyOpen=false
+            event("16   /   Jardin de Chine     •     Private review")
+            await pause(4000)
             try await stream.stopCapture()
             for _ in 0..<100 {if delegate.complete {exit(0)};await pause(100)}
             exit(9)

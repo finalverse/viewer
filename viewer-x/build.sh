@@ -32,7 +32,7 @@ if [[ "${WG_BUILD_REHEARSAL:-0}" == "1" ]]; then
 fi
 cp "$STORM_RADIANCE_SOURCE/../gaia/Atlas.metal" "$app/Contents/Resources/"
 cp "$STORM_RADIANCE_SOURCE/../aether/Street.metal" "$app/Contents/Resources/"
-xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Worldseed.swift WorldseedNavigation.swift Nebula.swift Infinity.swift Ask.swift Sanctuary.swift Gaia.swift Dreams.swift "$STORM_RADIANCE_SOURCE/../aether/Street.swift" "$STORM_RADIANCE_SOURCE/../gaia/Atlas.swift" ${testOptions[@]+"${testOptions[@]}"} "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Worldseed.swift WorldseedNavigation.swift Nebula.swift Infinity.swift Ask.swift Sanctuary.swift Gaia.swift Dreams.swift Decision.swift "$STORM_RADIANCE_SOURCE/../aether/Street.swift" "$STORM_RADIANCE_SOURCE/../gaia/Atlas.swift" ${testOptions[@]+"${testOptions[@]}"} "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"
 python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'
@@ -42,7 +42,7 @@ contents=Path(sys.argv[1]);r=contents/"Resources"
 for p in sys.argv[2:]: assert Path(p).is_absolute() and Path(p).exists(),p
 (r/"runtime.json").write_text(json.dumps(dict(zip(("renderer","media","catalog"),sys.argv[2:]))))
 with (contents/"Info.plist").open("wb") as f:
- plistlib.dump(dict(CFBundleName="Finalverse Viewer X",CFBundleIdentifier="org.finalverse.aether",CFBundleExecutable="Finalverse Viewer X",CFBundlePackageType="APPL",CFBundleVersion="1",CFBundleShortVersionString="0.1",NSHighResolutionCapable=True,LSMinimumSystemVersion="13.0"),f)
+ plistlib.dump(dict(CFBundleName="Finalverse Viewer X",CFBundleIdentifier="org.finalverse.noesis",CFBundleExecutable="Finalverse Viewer X",CFBundlePackageType="APPL",CFBundleVersion="1",CFBundleShortVersionString="0.1",NSHighResolutionCapable=True,LSMinimumSystemVersion="13.0"),f)
 PY
 if [[ -x "${STORM_REFERENCE_RENDERER:-}" ]]; then cp "$STORM_REFERENCE_RENDERER" "$app/Contents/MacOS/storm-renderlab"; fi
 codesign --force --sign - "$app"

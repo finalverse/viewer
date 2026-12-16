@@ -25,7 +25,7 @@ struct GaiaView:View {
                 AtlasSurface(camera:c).accessibilityLabel("Storm Planetary · Earth to Montréal")
                     .aspectRatio(16/9,contentMode:.fill)
             }.clipped()
-            if c.localReady && c.offset == SIMD2(-234,-59) && c.range<315 {Dreams(c:c,g:g)}else{
+            if c.decision {Decision(c:c,g:g)}else if c.localReady && c.offset == SIMD2(-234,-59) && c.range<315 {Dreams(c:c,g:g)}else{
             Color.clear.contentShape(Rectangle()).gesture(DragGesture().onChanged{v in
                 guard city && c.range>=320 else{return}
                 let scale=c.range/880
@@ -116,7 +116,7 @@ struct GaiaView:View {
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
         .simultaneousGesture(MagnificationGesture().onChanged{v in
-            guard v>0 else{return}
+            guard !c.decision && v>0 else{return}
             c.zoom(c.range*Double(magnification/v));magnification=v
         }.onEnded{_ in magnification=1})
     }

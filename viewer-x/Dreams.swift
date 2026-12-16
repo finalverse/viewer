@@ -180,6 +180,7 @@ struct Dreams: View {
       VStack(spacing: 12) {
         HStack {
           Button("‹  Montréal") { c.leave() }
+          Button("NOESIS  ·  Pavilion path"){g.resetStudy(c)}.disabled(g.busy).buttonStyle(.borderedProminent).tint(sea).foregroundStyle(.black)
           Text("AETHER    /    JARDIN DE CHINE").tracking(1.8).bold()
           Spacer()
           Text(
