@@ -34,7 +34,7 @@ final class CaptureDelegate:NSObject,SCRecordingOutputDelegate {
             func ready()async {
                 for _ in 0..<450 {
                     if !g.error.isEmpty {NSLog("Failed %@",g.error);exit(7)}
-                    if m.ready && !g.busy && !g.state.isEmpty{return}
+                    if !g.busy && !g.cityState.isEmpty{return}
                     await pause(100)
                 }
                 NSLog("Timed out %@",message);exit(7)
@@ -57,67 +57,58 @@ final class CaptureDelegate:NSObject,SCRecordingOutputDelegate {
             let output=SCRecordingOutput(configuration:options,delegate:delegate)
             try stream.addRecordingOutput(output)
             try await stream.startCapture()
-            event("01    One Earth, Infinite Possibilities")
-            await pause(2800)
-            event("02    INFINITY   /   Find a botanical garden")
-            g.find(camera)
-            while g.busy {await pause(100)}
-            guard !g.place.isEmpty else{NSLog("Destination failed %@",g.error);exit(14)}
-            event("03    Continuous descent   /   Québec to Montréal")
-            await pause(5500)
-            camera.fly(10800,3.3);await pause(4700)
-            event("03    Montréal   /   Streets and footprints over satellite imagery")
-            camera.fly(4600,2.1);await pause(4500)
-            camera.offset=SIMD2(-180,-60);camera.fly(940,2.8);await pause(3250)
-            event("04    Mapped garden   /   paths, water and building footprints")
-            await pause(3200)
-            event("05    Satellite coverage   /   2 August 2025")
-            camera.fly(11400,2.6);await pause(3000);camera.diagram=false;await pause(3200)
-            event("05    Same view   /   7 August 2025")
-            camera.history=true;await pause(3100)
-            camera.history=false;camera.diagram=true;camera.fly(4400,2.5);await pause(4000)
-            event("05    NEBULA   /   scale relief from satellite imagery and elevation")
-            m.survey()
-            for _ in 0..<125 {if m.ready {break};await pause(100)}
-            guard m.ready && m.nebula else{NSLog("Survey failed %@",m.message ?? "timeout");exit(18)}
-            await pause(1000);m.nebulaAction("spawn:ball:0,0.6,0");await pause(1750)
-            m.go(1);await pause(2800);m.nebulaAction("clear");m.close()
+            event("01   /   Living Earth")
+            await pause(2400)
+            event("02   /   Montréal     •     From orbit to the botanical garden")
+            camera.approach(172,17);await pause(18100)
+            guard camera.localReady else{exit(19)}
+            await ready()
+            event("03   /   Inspect a mapped footprint")
+            camera.approach(36,5);await pause(5600)
+            camera.pick(CGPoint(x:560,y:360),CGSize(width:1120,height:720))
+            guard camera.selected=="building-174366410-4afd705fd2e6" else{exit(22)}
+            event("04   /   INFINITY     •     Evidence and surroundings")
+            g.cityAsk(camera);await ready();await pause(4200)
+            event("05   /   Lac de rêve     •     Generated architecture")
+            g.studyOpen=false
+            for n in 1...95 {camera.yaw=0.43*Double(n)/95;camera.pitch = -0.18*Double(n)/95;camera.range=36-7*Double(n)/95;await pause(47)}
+            await pause(2400)
+            for n in 1...80 {camera.yaw=0.43-0.36*Double(n)/80;camera.range=29-10*Double(n)/80;await pause(44)}
             await pause(1300)
-            event("06    Enter a separate private design study   /   no real site edit")
-            await pause(2100)
-            g.call("inspect"){s in g.visible=true;g.sync(m,s,open:true)}
-            await ready();await pause(1300);m.go(1,animated:false);await pause(1900)
-            event("07    INFINITY   /   Preserve the book and table")
-            g.request();await ready();await pause(2600)
-            event("08    GAIA   /   Evaluate the clear path between beds")
-            g.preview(m);await ready();await pause(2400)
-            g.refine(m);await ready()
-            event("09    Preview the revised design before any write")
-            await pause(3500)
-            event("10    Synthetic approval for this disposable world only")
-            await pause(2100)
-            g.decide(m,true);await ready()
-            guard g.current=="meadow",let head=g.state["head"] as? String else{exit(7)}
-            event("11    MutSea   /   private revision 2")
-            for _ in 0..<18 {m.gardenStep(0.12);await pause(80)}
-            m.go(5);await pause(3100)
-            g.state=[:];g.call("inspect"){g.sync(m,$0,open:true)}
-            await ready();guard g.state["head"] as? String==head else{exit(8)}
-            event("12    Reloaded from a new host process   /   "+String(head.prefix(12)))
-            await pause(2200)
-            event("13    WorldLine   /   original and active")
-            g.show(m,Sanctuary.base);await ready();await pause(2200)
-            g.show(m,"meadow");await ready();await pause(1900)
-            event("14    SYLVAN   /   synthetic station")
-            m.go(4);g.call("steward",["hour":12]){g.report=$0}
-            await ready();await pause(3300)
-            event("15    Test authorization   /   restore Reading at Dusk")
-            g.request(restore:true);await ready();g.preview(m);await ready();await pause(2100)
-            g.decide(m,true);await ready()
-            guard g.current==Sanctuary.base,g.state["revision"] as? Int==3 else{exit(8)}
-            m.go(1,animated:false);await pause(1600);m.reading(0.5);await pause(1600);m.undoReading()
-            event("16    NASA + OSM   /   "+String(camera.frames)+" atlas draws   /   R3 restored   /   owner review pending")
-            await pause(3200)
+            event("06   /   East walk     •     One summer sun angle")
+            g.cityAnswer="";g.studyOpen=true;camera.viewpoint(4);await pause(3700)
+            event("07   /   Generate alternatives within the mapped constraints")
+            g.cityQuestion="Compare shade and walking routes for a greener garden."
+            g.cityAsk(camera);await ready();await pause(2900)
+            event("08   /   Grove     •     Keep the path")
+            g.alternative(camera,"grove");await ready();await pause(3900)
+            event("09   /   Link     •     Shorten the walk")
+            g.alternative(camera,"link");await ready();await pause(3900)
+            event("10   /   Native preview under the canopy")
+            g.studyOpen=false;camera.viewpoint(5);await pause(3700);g.studyOpen=true;camera.viewpoint(4);await pause(1300)
+            event("11   /   Synthetic approval     •     Disposable world only")
+            guard !g.pendingCity.isEmpty else{exit(16)}
+            await pause(1800)
+            g.decideCity(camera,true);await ready()
+            event("12   /   MutSea     •     Private test revision 2")
+            guard let head=g.cityState["head"] as? String,g.cityState["revision"] as? Int==2 else{exit(17)}
+            await pause(2400)
+            event("13   /   WorldLine     •     Revisit original")
+            g.alternative(camera,"original");await ready();await pause(2900)
+            g.decideCity(camera,false);await ready()
+            event("14   /   Restart coordinator     •     Check world and revision")
+            g.timeline(camera);await ready()
+            guard g.cityState["head"] as? String==head,camera.scenario=="link" else{exit(18)}
+            await pause(2300)
+            event("15   /   INFINITY     •     Compare tradeoffs")
+            g.cityQuestion="Explain the shade tradeoffs of Link and Grove."
+            g.cityAsk(camera);await ready();await pause(3300)
+            event("16   /   Restore the original in the disposable world")
+            g.alternative(camera,"original");await ready();g.decideCity(camera,true);await ready()
+            guard g.cityState["revision"] as? Int==3,camera.scenario=="original" else{exit(19)}
+            camera.viewpoint(2);g.studyOpen=false;await pause(3300)
+            event("17   /   Return to Montréal     •     Owner review separate")
+            camera.leave();await pause(6200)
             try await stream.stopCapture()
             for _ in 0..<100 {if delegate.complete {exit(0)};await pause(100)}
             exit(9)

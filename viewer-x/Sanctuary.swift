@@ -2,6 +2,11 @@ import SwiftUI
 import Foundation
 
 final class Sanctuary: ObservableObject {
+    @Published var cityState:Object=[:]
+    @Published var studyOpen=true
+    @Published var cityAnswer=""
+    @Published var pendingCity=""
+    @Published var cityQuestion="What is this building and what surrounds it?"
     static let base="sylvan-dusk"
     static let projects=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
     static let root=projects.appendingPathComponent("_workspace/gaia")
@@ -34,7 +39,7 @@ final class Sanctuary: ObservableObject {
     var token:String {plan["plan"] as? String ?? ""}
     var edition:String {plan["edition"] as? String ?? ""}
     var busy:Bool {!progress.isEmpty}
-    var canCancel:Bool { progress=="propose" || progress=="ask" }
+    var canCancel:Bool { progress=="urbanAsk" || progress=="propose" || progress=="ask" }
     func call(_ op:String,_ args:Object=[:],then:@escaping (Object)->Void) {
         guard !busy else{return}
         let id=UUID()
@@ -44,17 +49,17 @@ final class Sanctuary: ObservableObject {
         do {
             #if WG_REHEARSAL
             guard let test=ProcessInfo.processInfo.environment["WG_TEST_ID"],UUID(uuidString:test) != nil else{fatalError("Missing test ID")}
-            let credentials=Self.root.appendingPathComponent("replays/"+test)
+            let credentials=Self.projects.appendingPathComponent("_workspace/aether").appendingPathComponent("replays/"+test)
             let bridge="tools.worldgenesis.rehearsal"
             #else
-            let credentials=Self.root.appendingPathComponent("state")
+            let credentials=Self.projects.appendingPathComponent("_workspace/aether").appendingPathComponent("state")
             let bridge="tools.worldgenesis.api"
             #endif
-            let key=try String(contentsOf:credentials.appendingPathComponent(["approve","reject","revoke"].contains(op) ? "owner":"reader"),encoding:.utf8)
+            let key=try String(contentsOf:credentials.appendingPathComponent(["urbanCommit","approve","reject","revoke"].contains(op) ? "owner":"reader"),encoding:.utf8)
             let request:Object=["op":op,"input":args,"schema":"finalverse.worldgenesis/1","capability":key]
             let data=try JSONSerialization.data(withJSONObject:request)
             p.executableURL=Self.projects.appendingPathComponent("_runtime/research/bin/python")
-            p.currentDirectoryURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/worktrees/gaia/finalverse")
+            p.currentDirectoryURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/worktrees/aether/finalverse")
             p.arguments=["-m",bridge]
             p.standardInput=input;p.standardOutput=out
             try p.run()

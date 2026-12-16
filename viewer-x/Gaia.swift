@@ -5,12 +5,14 @@ struct GaiaView:View {
     @ObservedObject var g:Sanctuary
     let survey:()->Void
     let enter:()->Void
+    @State private var magnification:CGFloat=1
     @State private var last=CGSize.zero
     let mint=Color(red:0.62,green:0.92,blue:0.80)
     var city:Bool{c.range<30000}
     var mapped:Bool{c.diagram && c.range<3000 && c.activePage=="district"}
     func tr(_ en:String,_ zh:String)->String{g.cn ? zh:en}
     var source:String {
+        if c.activePage=="valley"{return "NASA HLS S30   /   107 m grid   •   02 AUG 2025"}
         if ["pass2","pass7"].contains(c.activePage){return "SENTINEL-2   /   10 m   •   "+(c.activePage=="pass7" ? "07":"02")+" AUG 2025"}
         if ["blocks","metro","basin"].contains(c.activePage){return tr("HYBRID   /   OpenStreetMap + imagery","混合地图   /   OpenStreetMap + 影像")}
         if mapped{return tr("RECONSTRUCTED  /  Mapped district","重建  /  街区地图")}
@@ -23,8 +25,9 @@ struct GaiaView:View {
                 AtlasSurface(camera:c).accessibilityLabel("Storm Planetary · Earth to Montréal")
                     .aspectRatio(16/9,contentMode:.fill)
             }.clipped()
+            if c.localReady && c.offset == SIMD2(-234,-59) && c.range<315 {Dreams(c:c,g:g)}else{
             Color.clear.contentShape(Rectangle()).gesture(DragGesture().onChanged{v in
-                guard city else{return}
+                guard city && c.range>=320 else{return}
                 let scale=c.range/880
                 c.offset.x=min(1200,max(-1200,c.offset.x-Double(v.translation.width-last.width)*scale))
                 c.offset.y=min(1200,max(-1200,c.offset.y-Double(v.translation.height-last.height)*scale))
@@ -39,7 +42,8 @@ struct GaiaView:View {
                     Image(systemName:"globe.americas.fill").foregroundStyle(mint).font(.title2)
                     Text("FINALVERSE").tracking(3).bold()
                     Divider().frame(height:16)
-                    Text("GAIA NEXUS").tracking(1.5).foregroundStyle(mint)
+                    Text(c.renderScale==2 ? "AETHER   4K":"AETHER").tracking(1.5).foregroundStyle(mint)
+                    Button("Jardin de Chine  ↘"){c.walk = .zero;c.pitch=0;c.yaw=0;c.approach(36,max(3,min(13,log(c.range/36))))}.buttonStyle(.borderedProminent).tint(mint).foregroundStyle(.black).disabled(!c.localReady || g.busy)
                     Spacer()
                     Text(c.status).font(.callout)
                     Menu(tr("Data layers","数据图层")){
@@ -101,7 +105,7 @@ struct GaiaView:View {
                         Button(tr("City","城市")){c.diagram=true;c.history=false;c.fly(10700)}
                         Button(tr("Garden","植物园")){c.offset=SIMD2(-180,-60);c.history=false;c.diagram=true;c.fly(840,4)}
                         Button("−"){c.fly(c.range*1.7,0.6)}.accessibilityLabel("Zoom out")
-                        Slider(value:Binding(get:{-log(c.range)},set:{c.duration=0;c.range=exp(-$0)}),in:(-log(15000000.0))...(-log(240.0))).accessibilityLabel("Camera range").tint(mint)
+                        Slider(value:Binding(get:{-log(c.range)},set:{c.zoom(exp(-$0))}),in:(-log(15000000.0))...(-log(c.closeLimit))).accessibilityLabel("Camera range").tint(mint)
                         Button("+"){c.fly(c.range/1.7,0.6)}.accessibilityLabel("Zoom in")
                         Text(c.range>2500 ? String(format:"%.1f km",c.range/1000):String(format:"%.0f m",c.range)).monospacedDigit().frame(width:91)
                         Button(c.tilt>0 ? tr("Plan","俯视"):tr("Tilt","倾斜")){c.tilt=c.tilt>0 ? 0:0.54}
@@ -109,6 +113,11 @@ struct GaiaView:View {
                 }.padding(16).background(Color(red:0.026,green:0.073,blue:0.093).opacity(0.93),in:RoundedRectangle(cornerRadius:17))
                 Text("NASA GIBS  ·  HLS / modified Copernicus Sentinel data  ·  Terrain Tiles  ·  OpenFreeMap © OpenMapTiles © OpenStreetMap contributors").font(.system(size:10)).foregroundStyle(.white.opacity(0.88))
             }.padding(28)
+            }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+        .simultaneousGesture(MagnificationGesture().onChanged{v in
+            guard v>0 else{return}
+            c.zoom(c.range*Double(magnification/v));magnification=v
+        }.onEnded{_ in magnification=1})
     }
 }
