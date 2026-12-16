@@ -11,7 +11,8 @@ struct GaiaView:View {
     var mapped:Bool{c.diagram && c.range<3000 && c.activePage=="district"}
     func tr(_ en:String,_ zh:String)->String{g.cn ? zh:en}
     var source:String {
-        if c.range>40000{return "NASA BLUE MARBLE   /   Composite"}
+        if ["pass2","pass7"].contains(c.activePage){return "SENTINEL-2   /   10 m   •   "+(c.activePage=="pass7" ? "07":"02")+" AUG 2025"}
+        if ["blocks","metro","basin"].contains(c.activePage){return tr("HYBRID   /   OpenStreetMap + imagery","混合地图   /   OpenStreetMap + 影像")}
         if mapped{return tr("RECONSTRUCTED  /  Mapped district","重建  /  街区地图")}
         if ["city","regional","history"].contains(c.activePage){return "OBSERVED  /  HLS S30   •   "+(c.activePage=="history" ? "07":"02")+" AUG 2025"}
         return "OBSERVED  /  NASA BLUE MARBLE"
@@ -42,7 +43,7 @@ struct GaiaView:View {
                     Spacer()
                     Text(c.status).font(.callout)
                     Menu(tr("Data layers","数据图层")){
-                        Text("OBSERVED · NASA HLS / 30 m")
+                        Text("OBSERVED · Sentinel-2 / 10 m · HLS / 30 m")
                         Text("RECONSTRUCTED · mapped district & relief")
                         Text("GENERATED · private garden designs")
                         Text("SIMULATED · clearance and sensor")
@@ -63,15 +64,16 @@ struct GaiaView:View {
                 HStack(alignment:.bottom){
                     VStack(alignment:.leading,spacing:7){
                         Text(source).font(.system(size:11,weight:.bold)).tracking(1.6).foregroundStyle(mint)
-                        Text(city ? "Jardin botanique" : c.range>2500000 ? tr("One Earth","同一个地球") : "Québec").font(.system(size:42,weight:.medium,design:.serif))
+                        Text(city ? (c.range>3400 ? "Montréal":"Jardin botanique") : c.range>2500000 ? tr("One Earth","同一个地球") : "Québec").font(.system(size:42,weight:.medium,design:.serif))
                         Text(city ? "Montréal, Canada    /    45.5587° N   73.5557° W" : tr("Infinite possibilities    /    Planetary explorer","无限可能    /    行星探索")).font(.callout)
                     }.shadow(radius:3)
                     Spacer()
                     if city {
                         VStack(alignment:.trailing,spacing:9){
                             HStack{
-                                Button("02 Aug 2025"){c.history=false;c.diagram=false;c.fly(10300)}
-                                Button("07 Aug 2025"){c.history=true;c.diagram=false;c.fly(10300)}
+                                Button("02 Aug 2025"){c.history=false;c.diagram=false;c.fly(11400)}
+                                Button("07 Aug 2025"){c.history=true;c.diagram=false;c.fly(11400)}
+                                Button(tr("Hybrid","混合地图")){c.history=false;c.diagram=true;c.fly(4600)}
                                 Button(tr("District model","街区模型")){c.diagram=true;c.history=false;c.fly(1150)}
                             }
                             Button(tr("Open 3D relief study","打开三维地形模型")){survey()}.disabled(g.busy)
@@ -90,14 +92,14 @@ struct GaiaView:View {
                     }
                     if !g.error.isEmpty{Text(g.error).foregroundStyle(.orange)}
                     if !g.place.isEmpty {
-                        Text(((g.place["point"] as? Object)?["label"] as? String ?? "Montréal")+"   /   "+tr("Mapped paths and ponds · 30 m imagery · illustrative heights and trees","地图包含水域和步道 · 30米影像 · 高度和树木仅供示意")).font(.callout).foregroundStyle(mint)
+                        Text(((g.place["point"] as? Object)?["label"] as? String ?? "Montréal")+"   /   "+tr("Mapped paths and ponds · 10 m satellite imagery · illustrative heights and trees","地图包含水域和步道 · 10米卫星影像 · 高度和树木仅供示意")).font(.callout).foregroundStyle(mint)
                     }
                     Divider()
                     HStack(spacing:12){
                         Button(tr("Orbit","轨道")){c.fly(12800000,5)}
-                        Button(tr("Region","区域")){c.fly(280000)}
-                        Button(tr("City","城市")){c.fly(18300)}
-                        Button(tr("Garden","植物园")){c.offset=SIMD2(-180,-60);c.diagram=true;c.fly(840,4)}
+                        Button(tr("Region","区域")){c.fly(63500)}
+                        Button(tr("City","城市")){c.diagram=true;c.history=false;c.fly(10700)}
+                        Button(tr("Garden","植物园")){c.offset=SIMD2(-180,-60);c.history=false;c.diagram=true;c.fly(840,4)}
                         Button("−"){c.fly(c.range*1.7,0.6)}.accessibilityLabel("Zoom out")
                         Slider(value:Binding(get:{-log(c.range)},set:{c.duration=0;c.range=exp(-$0)}),in:(-log(15000000.0))...(-log(240.0))).accessibilityLabel("Camera range").tint(mint)
                         Button("+"){c.fly(c.range/1.7,0.6)}.accessibilityLabel("Zoom in")

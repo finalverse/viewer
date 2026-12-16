@@ -64,14 +64,18 @@ final class CaptureDelegate:NSObject,SCRecordingOutputDelegate {
             while g.busy {await pause(100)}
             guard !g.place.isEmpty else{NSLog("Destination failed %@",g.error);exit(14)}
             event("03    Continuous descent   /   Québec to Montréal")
-            await pause(13000)
+            await pause(5500)
+            camera.fly(10800,3.3);await pause(4700)
+            event("03    Montréal   /   Streets and footprints over satellite imagery")
+            camera.fly(4600,2.1);await pause(4500)
+            camera.offset=SIMD2(-180,-60);camera.fly(940,2.8);await pause(3250)
             event("04    Mapped garden   /   paths, water and building footprints")
             await pause(3200)
             event("05    Satellite coverage   /   2 August 2025")
-            camera.diagram=false;camera.fly(10800,3.2);await pause(5100)
+            camera.fly(11400,2.6);await pause(3000);camera.diagram=false;await pause(3200)
             event("05    Same view   /   7 August 2025")
             camera.history=true;await pause(3100)
-            camera.history=false;camera.diagram=true;camera.fly(850,3.0);await pause(3500)
+            camera.history=false;camera.diagram=true;camera.fly(4400,2.5);await pause(4000)
             event("05    NEBULA   /   scale relief from satellite imagery and elevation")
             m.survey()
             for _ in 0..<125 {if m.ready {break};await pause(100)}

@@ -239,11 +239,12 @@ struct Journey:View {
                         HStack{
                             Button("Garden"){model.go(0)}
                             Button("River"){model.go(1)}
+                            Button("Ponds"){model.go(2)}
                             Divider().frame(height:16)
                             Button("Drop marker"){model.nebulaAction("clear");model.nebulaAction("spawn:ball:0,0.6,0")}
                             Button("Clear"){model.nebulaAction("clear")}
                         }
-                        Text("Simulated marker   /   NASA HLS · modified Copernicus Sentinel data 2025 · Terrain Tiles").font(.caption)
+                        Text("Simulated marker   /   Copernicus 2025 · NASA · Terrain Tiles · OpenFreeMap © OpenMapTiles © OpenStreetMap contributors").font(.caption)
                     }.padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).padding(.bottom,22)
                 } else if model.ready && model.nebula { NebulaDock(model:model).padding(.bottom,20) }
                 else if model.ready{

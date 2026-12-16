@@ -311,7 +311,7 @@ final class Library: ObservableObject {
     }
     func survey(){
         do {
-            let pointer=Sanctuary.root.appendingPathComponent("survey-catalog")
+            let pointer=Sanctuary.root.appendingPathComponent("survey-hybrid")
             let folder=Sanctuary.root.appendingPathComponent("relief").path+"/"
             let url=URL(fileURLWithPath:try String(contentsOf:pointer,encoding:.utf8)).resolvingSymlinksInPath()
             guard url.path.hasPrefix(folder),url.lastPathComponent=="catalog.json",
