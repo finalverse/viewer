@@ -6,6 +6,7 @@
 - (void)move:(NSDictionary*)pose sequence:(NSUInteger)sequence;
 - (BOOL)draw:(MTKView*)view log:(NSFileHandle*)log;
 @optional
+- (BOOL)applyCaptureBatch:(NSArray<NSString *> *)commands identities:(NSArray<NSString *> *)ids;
 - (void)notifyFirstPresentation:(void (^)(void))callback;
 - (void)key:(NSString*)key down:(BOOL)down;
 - (void)look:(CGPoint)delta;
@@ -23,6 +24,7 @@
     NSFileHandle *_presentationLog;
     CFTimeInterval _blendStart;
     NSUInteger _next, _framesShown;
+    CGFloat _dragDistance;   // pointer travel since mouse down: a click picks, a drag looks
 }
 + (BOOL)hasRadianceEngine { return NSClassFromString(@"StormRadiance") != nil; }
 + (BOOL)hasEngine:(NSString*)name { return NSClassFromString(name) != nil; }
@@ -34,20 +36,34 @@
         dispatch_async(dispatch_get_main_queue(),^{ completion(renderer,error.localizedDescription); });
     });
 }
++ (BOOL)applyBatch:(NSArray<NSString *> *)commands engine:(id)engine identities:(NSArray<NSString *> *)ids {
+    return [engine respondsToSelector:@selector(applyCaptureBatch:identities:)] &&
+        [(id<FVRadianceRenderer>)engine applyCaptureBatch:commands identities:ids];
+}
 + (void)engine:(id)engine action:(NSString*)action {
     if([engine respondsToSelector:@selector(action:)]) [engine performSelector:@selector(action:) withObject:action];
 }
 + (void)engine:(id)engine key:(NSString*)key down:(BOOL)down { if([engine respondsToSelector:@selector(key:down:)]) [(id<FVRadianceRenderer>)engine key:key down:down]; }
 + (NSDictionary*)statusOf:(id)engine { return [engine respondsToSelector:@selector(status)] ? [engine performSelector:@selector(status)] : nil; }
 + (NSArray*)annotationsOf:(id)engine { return [engine respondsToSelector:@selector(annotations)] ? [engine performSelector:@selector(annotations)] : nil; }
++ (NSArray*)entitiesOf:(id)engine { return [engine respondsToSelector:@selector(entities)] ? [engine performSelector:@selector(entities)] : nil; }
 // Engines that own navigation (NEBULA) receive keys and pointer deltas directly: continuous, per-frame motion.
 - (BOOL)ownsInput { return [self.radianceEngine respondsToSelector:@selector(key:down:)]; }
 - (BOOL)acceptsFirstResponder { return [self ownsInput]; }
 - (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; if ([self ownsInput]) [self.window makeFirstResponder:self]; }
-- (void)mouseDown:(NSEvent*)e { if ([self ownsInput]) [self.window makeFirstResponder:self]; else [super mouseDown:e]; }
+- (void)mouseDown:(NSEvent*)e { if ([self ownsInput]) { [self.window makeFirstResponder:self]; _dragDistance=0; } else [super mouseDown:e]; }
 - (void)mouseDragged:(NSEvent*)e {
     if (![self ownsInput]) { [super mouseDragged:e]; return; }
+    _dragDistance+=hypot(e.deltaX,e.deltaY);
     [self.radianceEngine look:CGPointMake(e.deltaX,e.deltaY)];
+}
+// HORIZON: a click (not a drag) on a NEBULA world selects the entity under the pointer.
+- (void)mouseUp:(NSEvent*)e {
+    if (![self ownsInput]) { [super mouseUp:e]; return; }
+    if (_dragDistance>4) return;
+    NSPoint p=[self convertPoint:e.locationInWindow fromView:nil];
+    NSSize s=self.bounds.size; if(s.width<1||s.height<1) return;
+    [FVSurface engine:self.radianceEngine action:[NSString stringWithFormat:@"pick:%.5f,%.5f",p.x/s.width,1.0-p.y/s.height]];
 }
 - (void)keyDown:(NSEvent*)e {
     if (![self ownsInput]) { [super keyDown:e]; return; }

@@ -17,8 +17,22 @@ if [[ -n "${STORM_NEBULA_SOURCE:-}" ]]; then
     xcrun clang++ -std=c++20 -mmacosx-version-min=13.0 -fobjc-arc -O2 -c "$STORM_NEBULA_SOURCE/StormNebula.mm" -o "$tmp/nebula.o"
     objects+=("$tmp/nebula.o")
     cp "$STORM_NEBULA_SOURCE/nebula.metal" "$app/Contents/Resources/"
+    # HORIZON: the offline engine runner INFINITY uses for collision probes (same engine source, separate process)
+    xcrun clang++ -std=c++20 -mmacosx-version-min=13.0 -fobjc-arc -O2 -Wno-deprecated-anon-enum-enum-conversion "$STORM_NEBULA_SOURCE/StormNebula.mm" "$STORM_NEBULA_SOURCE/nebula_bench.mm" \
+        -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
+        -o "$app/Contents/MacOS/nebula-bench"
 fi
-xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Nebula.swift Infinity.swift "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
+if [[ -n "${FINALVERSE_INFINITY_SOURCE:-}" ]]; then   # tools/infinity of the finalverse repository: the Ask INFINITY assistant
+    mkdir -p "$app/Contents/Resources/infinity/tools/infinity"
+    for f in __init__ assist reality planner; do cp "$FINALVERSE_INFINITY_SOURCE/$f.py" "$app/Contents/Resources/infinity/tools/infinity/"; done
+fi
+testOptions=()
+if [[ "${WG_BUILD_REHEARSAL:-0}" == "1" ]]; then
+    testOptions=(-D WG_REHEARSAL Rehearsal.swift -framework ScreenCaptureKit -framework CoreMedia)
+fi
+cp "$STORM_RADIANCE_SOURCE/../gaia/Atlas.metal" "$app/Contents/Resources/"
+cp "$STORM_RADIANCE_SOURCE/../aether/Street.metal" "$app/Contents/Resources/"
+xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Worldseed.swift WorldseedNavigation.swift Nebula.swift Infinity.swift Ask.swift Sanctuary.swift Gaia.swift Dreams.swift Decision.swift "$STORM_RADIANCE_SOURCE/../aether/Street.swift" "$STORM_RADIANCE_SOURCE/../gaia/Atlas.swift" ${testOptions[@]+"${testOptions[@]}"} "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"
 python3 - "$app/Contents" "$2" "$3" "$4" <<'PY'
@@ -28,7 +42,7 @@ contents=Path(sys.argv[1]);r=contents/"Resources"
 for p in sys.argv[2:]: assert Path(p).is_absolute() and Path(p).exists(),p
 (r/"runtime.json").write_text(json.dumps(dict(zip(("renderer","media","catalog"),sys.argv[2:]))))
 with (contents/"Info.plist").open("wb") as f:
- plistlib.dump(dict(CFBundleName="Finalverse Viewer X",CFBundleIdentifier="org.finalverse.viewer-x",CFBundleExecutable="Finalverse Viewer X",CFBundlePackageType="APPL",CFBundleVersion="1",CFBundleShortVersionString="0.1",NSHighResolutionCapable=True,LSMinimumSystemVersion="13.0"),f)
+ plistlib.dump(dict(CFBundleName="Finalverse Viewer X",CFBundleIdentifier="org.finalverse.noesis",CFBundleExecutable="Finalverse Viewer X",CFBundlePackageType="APPL",CFBundleVersion="1",CFBundleShortVersionString="0.1",NSHighResolutionCapable=True,LSMinimumSystemVersion="13.0"),f)
 PY
 if [[ -x "${STORM_REFERENCE_RENDERER:-}" ]]; then cp "$STORM_REFERENCE_RENDERER" "$app/Contents/MacOS/storm-renderlab"; fi
 codesign --force --sign - "$app"

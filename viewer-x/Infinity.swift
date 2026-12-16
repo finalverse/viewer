@@ -33,7 +33,7 @@ final class InfinityReview: ObservableObject {
     init() {
         let env = ProcessInfo.processInfo.environment["FINALVERSE_INFINITY_PROPOSALS"]
         root = env.map { URL(fileURLWithPath: $0) } ??
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Finalverse/infinity/proposals")
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects/_workspace/sentience/review")
     }
 
     func choose() {

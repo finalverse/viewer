@@ -9,7 +9,7 @@ struct Cover: View {
     let slug:String
     var body:some View {
         GeometryReader { box in
-            if let url=Bundle.main.url(forResource:slug,withExtension:"jpg",subdirectory:"art"),
+            if let url=Bundle.main.url(forResource:slug,withExtension:"png",subdirectory:"art") ?? Bundle.main.url(forResource:slug,withExtension:"jpg",subdirectory:"art"),
                let image=NSImage(contentsOf:url) {
                 Image(nsImage:image).resizable().aspectRatio(contentMode:.fill)
                     .frame(width:box.size.width,height:box.size.height).clipped().accessibilityHidden(true)
@@ -80,12 +80,23 @@ struct Home:View {
     @ObservedObject var model:Library
     @Binding var storage:Bool
     @State private var query=""
+    @AppStorage("sentienceStars") private var stars=""
+    @State private var favourites=false
+    private func starred(_ id:String)->Bool { stars.components(separatedBy:",").contains(id) }
+    private func toggle(_ id:String) {
+        var ids=Set(stars.components(separatedBy:",").filter{!$0.isEmpty})
+        if ids.contains(id) {ids.remove(id)} else {ids.insert(id)}
+        stars=ids.sorted().joined(separator:",")
+    }
     @AppStorage("stormLocalReflections") private var localReflections = false
     private let supportsLocalReflections = MTLCreateSystemDefaultDevice()?.supportsRaytracingFromRender == true
     var body:some View {
         VStack(spacing:0){
             HStack {
                 Wordmark()
+                if model.hasDistrict {
+                    Button {model.districtOpen=true} label: {Label("Worldseed",systemImage:"leaf")}
+                }
                 Spacer()
                 HStack(spacing:6){Image(systemName:"magnifyingglass");TextField("Find a destination",text:$query).textFieldStyle(.plain)}
                     .padding(.vertical,7).padding(.horizontal,11).frame(width:190).background(.white.opacity(0.06),in:Capsule())
@@ -108,7 +119,7 @@ struct Home:View {
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:19) {
-                    if query.isEmpty,let featured=model.entries.first {
+                    if !favourites,query.isEmpty,let featured=model.entries.first {
                         ZStack(alignment:.bottomLeading){
                             Cover(slug:featured.id)
                             LinearGradient(colors:[.black.opacity(0.79),.black.opacity(0.28),.clear],startPoint:.leading,endPoint:.trailing)
@@ -119,19 +130,28 @@ struct Home:View {
                                 Button{model.open(featured)}label:{HStack{Text("Explore");Image(systemName:"arrow.right")}.font(.system(size:13,weight:.semibold)).foregroundStyle(canvas).padding(.vertical,10).padding(.horizontal,16).background(accent,in:Capsule())}.buttonStyle(.plain).padding(.top,6)
                             }.padding(27)
                         }.frame(height:245).clipShape(RoundedRectangle(cornerRadius:16)).overlay(alignment:.bottomTrailing){
+                            Button{ toggle(featured.id) }label:{Image(systemName:starred(featured.id) ? "star.fill":"star")}.help("Favorite").padding(.bottom,42).padding(.trailing,12)
                             Text(featured.artwork).font(.caption2).foregroundStyle(.white.opacity(0.8)).padding(11)
                         }
                     }
                     HStack(alignment:.firstTextBaseline){
                         Text(query.isEmpty ? "Reality library":"Search results").font(.system(size:26,weight:.medium))
                         Spacer()
-                        Button{model.loadFile()} label:{Label("Import pack",systemImage:"square.and.arrow.down")}.buttonStyle(.plain).foregroundStyle(accent)
+                        Button{favourites.toggle()} label:{Label("Favorites",systemImage:favourites ? "star.fill":"star")}.buttonStyle(.plain).foregroundStyle(accent)
                     }
-                    let visible=model.entries.filter{ item in query.isEmpty ? item.id != model.entries.first?.id : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query)}
+                    let visible=model.entries.filter{ item in (!favourites || starred(item.id)) && (query.isEmpty ? (favourites || item.id != model.entries.first?.id) : [item.title,item.area,item.summary].joined(separator:" ").localizedCaseInsensitiveContains(query))}
+                    DisclosureGroup("Research Archive · HORIZON inventory") {
+                        Text("Historical records only. Original packs are offline.").font(.caption).foregroundStyle(.secondary)
+                        if let u = Bundle.main.url(forResource:"history",withExtension:"txt"), let data = try? String(contentsOf:u,encoding:.utf8) {
+                            Text(data.split(separator:"\n").filter{query.isEmpty || String($0).localizedCaseInsensitiveContains(query)}.joined(separator:"   ·   "))
+                                .font(.callout).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6)
+                        }
+                    }
                     if visible.isEmpty {Text("No destinations match your search.").foregroundStyle(.secondary)}
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:220,maximum:480),spacing:16)],alignment:.leading,spacing:15){
                         ForEach(visible){ item in
                             DestinationCard(item:item){model.open(item)}.contextMenu{
+                                Button(starred(item.id) ? "Remove favorite":"Add favorite"){toggle(item.id)}
                                 Button("Explore "+item.title){model.open(item)}
                                 Button("Export reality pack…"){model.export(item)}
                                 Text(item.artwork)
@@ -144,6 +164,7 @@ struct Home:View {
     }
 }
 struct Journey:View {
+    @ObservedObject var sanctuary:Sanctuary
     @ObservedObject var model:Library
     let item:Destination
     @State private var last=CGSize.zero
@@ -161,12 +182,33 @@ struct Journey:View {
                     last=p.translation
                 }.onEnded{_ in last = .zero})
             }
-            if model.nebula && model.ready { NebulaOverlay(model:model) }
+            if model.nebula && model.ready && item.id != "montreal" { NebulaOverlay(model:model) }
             VStack{
                 HStack{
-                    Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
+                    Button{model.close()} label:{Label("Earth",systemImage:"globe.americas")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
                     Divider().frame(height:18)
                     Text(item.title).font(.headline)
+                    if item.id=="montreal" {
+                        Text("RECONSTRUCTED   /   1:1200   •   Relief ×4").font(.caption).foregroundStyle(accent)
+                    } else {
+                    Button {sanctuary.visible.toggle()} label:{Label("Sanctuary",systemImage:"leaf")}
+                        .keyboardShortcut("g",modifiers:.command).help("Worldgenesis · ⌘G")
+                    }
+                    if model.dusk {
+                        Button {model.reading(model.lampPower==1 ? 0.5 : model.lampPower==0 ? 1 : 0)} label:{
+                            Label("Lamp  \(Int(model.lampPower*100))%",systemImage:model.lampPower>0 ? "lightbulb.fill":"lightbulb")
+                        }.keyboardShortcut("l",modifiers:[]).help("Cycle full, half and off · L")
+                        Button { model.undoReading() } label:{Image(systemName:"arrow.uturn.backward")}
+                           .accessibilityLabel("Undo lamp change").disabled(model.previousPower==nil).keyboardShortcut("z",modifiers:.command)
+                    } else if model.district {
+                        Button {model.districtOpen=true} label:{Label("Compare",systemImage:"rectangle.split.3x1")}
+                        Text("Proposal").font(.caption).foregroundStyle(accent)
+                    }
+                    if !model.nebula && model.ready && model.active?.id=="sylvan-dusk" {
+                        Button {model.askOpen.toggle()} label:{Label("Ask INFINITY",systemImage:"sparkles")}
+                          .keyboardShortcut("i",modifiers:.command)
+                          .popover(isPresented:$model.askOpen){AskPanel(model:model,ask:model.infinityAsk,open:$model.askOpen).onDisappear{model.infinityAsk.cancel()}}
+                    }
                     Spacer()
                     Button{model.sourceOpen.toggle()} label:{Label("Sources",systemImage:"info.circle")}.buttonStyle(.plain)
                 }.padding(.horizontal,22).frame(height:48).background(.ultraThinMaterial)
@@ -178,7 +220,7 @@ struct Journey:View {
                             if let core=item.zones["core"]{Text("Core · "+core)}
                             if let halo=item.zones["halo"]{Text("Halo · "+halo)}
                             if let frontier=item.zones["frontier"]{Text("Frontier · "+frontier)}
-                            if model.nebula, let source=model.nebulaSource {
+                            if item.id != "montreal",model.nebula, let source=model.nebulaSource {
                                 Text("Mip-NeRF 360 “room” photographs, Barron et al., CC BY 4.0. Appearance reconstructed by Storm Reality Lab (3D Gaussian splatting, 30,000 iterations, 272 training photographs).").foregroundStyle(.secondary)
                                 if let accuracy=source["accuracy"] as? String { Text("Scale · "+accuracy).font(.caption).foregroundStyle(.secondary) }
                                 Text("The red ball is an editable physical object simulated against a collision proxy derived from the reconstruction. Entity labels are model proposals awaiting review.").font(.caption).foregroundStyle(.secondary)
@@ -192,7 +234,19 @@ struct Journey:View {
                     }.padding(.horizontal,18)
                 }
                 Spacer()
-                if model.ready && model.nebula { NebulaDock(model:model).padding(.bottom,20) }
+                if model.ready && model.nebula && item.id=="montreal" {
+                    VStack(spacing:10){
+                        HStack{
+                            Button("Garden"){model.go(0)}
+                            Button("River"){model.go(1)}
+                            Button("Ponds"){model.go(2)}
+                            Divider().frame(height:16)
+                            Button("Drop marker"){model.nebulaAction("clear");model.nebulaAction("spawn:ball:0,0.6,0")}
+                            Button("Clear"){model.nebulaAction("clear")}
+                        }
+                        Text("Simulated marker   /   Copernicus 2025 · NASA · Terrain Tiles · OpenFreeMap © OpenMapTiles © OpenStreetMap contributors").font(.caption)
+                    }.padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14)).padding(.bottom,22)
+                } else if model.ready && model.nebula { NebulaDock(model:model).padding(.bottom,20) }
                 else if model.ready{
                     HStack(spacing:7){
                         ForEach(Array(model.stops.enumerated()),id:\.offset){idx,name in
@@ -201,11 +255,11 @@ struct Journey:View {
                                 .background(model.station==idx ? accent:Color.clear,in:Capsule())}
                                 .buttonStyle(.plain).keyboardShortcut(KeyEquivalent(Character(String(idx+1))),modifiers:[])
                         }
-                        if model.radianceEngine != nil {
+                        if model.radianceEngine != nil && !model.dusk {
                             Button{model.toggleSun()} label:{Image(systemName:model.sunStrength>0 ? "sun.max.fill":"cloud.fill")}
                                 .keyboardShortcut("l",modifiers:[]).help("Toggle direct and bounced sunlight · L")
                         }
-                        if model.radianceEngine != nil {
+                        if model.radianceEngine != nil && !model.dusk {
                             Menu(["Morning","Overcast","Golden hour","Night"][model.photonState-1]){
                                 ForEach(1...4,id:\.self){ i in
                                     Button(["Morning","Overcast","Golden hour","Night"][i-1]){model.lighting(i)}
@@ -256,7 +310,11 @@ struct Journey:View {
                             Button{model.climb(2)} label:{Image(systemName:"arrow.up")}.help("Climb")
                             Button{model.climb(-2)} label:{Image(systemName:"arrow.down")}.help("Descend")
                         }
-                        if model.captureBounds != nil || model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
+                        if model.garden {
+                            Button {model.gardenStep(0,right:-0.2)} label:{Image(systemName:"arrow.left")}.keyboardShortcut("a",modifiers:[]).help("Step left")
+                            Button {model.gardenStep(0,right:0.2)} label:{Image(systemName:"arrow.right")}.keyboardShortcut("d",modifiers:[]).help("Step right")
+                        }
+                        if model.garden || model.captureBounds != nil || model.flyable || model.onBeijingLane || (model.isInterior || model.active?.id=="heritage") {
                             Button{model.walk((model.onBeijingLane || model.flyable) ? 1.4 : 0.24)} label:{Image(systemName:"figure.walk")}.keyboardShortcut("w",modifiers:[]).help("Walk forward · W")
                             Button{model.walk((model.onBeijingLane || model.flyable) ? -1.4 : -0.24)} label:{Image(systemName:"arrow.uturn.backward")}.keyboardShortcut("s",modifiers:[]).help("Step back · S")
                         }
@@ -291,81 +349,90 @@ struct Storage:View{
         }.padding(26).frame(width:480)
     }
 }
-// This view opens only already configured local review packs. It does not
-// call a generator, write a world, or confer publication authority.
-private struct WorldseedReview: View {
-    let drafts: [Destination]
-    let onOpen: (Destination) -> Void
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Label("WORLDSEED · Private review", systemImage: "leaf")
-                    .font(.title2.weight(.semibold))
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Text("Choose a local design to open. Nothing is published.")
-                .foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(drafts) { draft in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(draft.title).font(.headline)
-                        Text(draft.summary).foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        Button("Open draft") {
-                            dismiss()
-                            onOpen(draft)
-                        }.accessibilityLabel("Open " + draft.title)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, minHeight: 126, alignment: .topLeading)
-                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-                }
-            }
-        }
-        .padding(24)
-        .frame(minWidth: 560)
-    }
-}
-
 @main struct ViewerApp:App{
     init() { umask(0o077) }
     @StateObject var model=Library()
+    @StateObject var sanctuary=Sanctuary()
+    @State private var atlas=AtlasCamera()
     @State var storage=false
     @StateObject var infinity=InfinityReview()
     @State var review=false
-    @State private var worldseedReview = false
-    private var worldseedDrafts: [Destination] {
-        ["grove", "court", "tide"].compactMap { id in
-            model.entries.first { $0.id == id && $0.edition.hasPrefix("WORLDSEED") }
+    @StateObject var seed=Worldseed()
+
+    private func runDraftSmoke(_ request: String) {
+        seed.prompt = request
+        seed.plan()
+        var submitted = false
+        let deadline = Date().addingTimeInterval(120)
+        Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { timer in
+            guard Date() < deadline else { timer.invalidate(); seed.cancel(); return }
+            guard !seed.running else {return}
+            if !submitted, let plan = seed.pendingPlan {
+                FileHandle.standardError.write(Data(("HORIZON plan reviewed " + plan.style + "\n").utf8))
+                submitted = true
+                seed.generate()
+            } else if submitted, seed.progress == "Draft ready for review.", let draft = seed.draft {
+                timer.invalidate()
+                FileHandle.standardError.write(Data("HORIZON private draft ready\n".utf8))
+                model.open(draft, draft:true)
+            }
         }
     }
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
             Group{
-                if let d=model.active {Journey(model:model,item:d)} else {Home(model:model,storage:$storage)}
-            }.preferredColorScheme(.dark).frame(minWidth:690,minHeight:470)
-            .sheet(isPresented: $worldseedReview) {
-                WorldseedReview(drafts: worldseedDrafts) { model.open($0) }
-                    .preferredColorScheme(.dark)
+                if let d=model.active {
+                    HStack(spacing:0) {
+                        Journey(sanctuary:sanctuary,model:model,item:d)
+                        if sanctuary.visible {SanctuaryPanel(g:sanctuary,model:model)}
+                    }
+                } else {
+                    GaiaView(c:atlas,g:sanctuary,survey:{sanctuary.visible=false;model.survey()}){
+                        sanctuary.call("inspect"){s in
+                            sanctuary.visible=true
+                            sanctuary.sync(model,s,open:true)
+                        }
+                    }
+                }
+            }
+            #if WG_REHEARSAL
+            .safeAreaInset(edge:.top) { ReplayBanner() }
+            #endif
+            .preferredColorScheme(.dark).frame(minWidth:1060,minHeight:470)
+            .sheet(isPresented:$model.districtOpen) {
+                DistrictReview(library:model,seed:seed).preferredColorScheme(.dark)
             }
             .sheet(isPresented:$storage){Storage(model:model).preferredColorScheme(.dark)}
             .sheet(isPresented:$review){InfinityReviewView(review:infinity).preferredColorScheme(.dark)}
             .alert("Finalverse Viewer",isPresented:Binding(get:{model.message != nil},set:{if !$0 {model.message=nil}})){Button("OK"){model.message=nil}} message:{Text(model.message ?? "")}
-            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in model.close()}
+            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in seed.cancel();model.close()}
             .onAppear {
                 NSApp.activate(ignoringOtherApps:true)
                 let a=CommandLine.arguments
+                #if WG_REHEARSAL
+                Task { @MainActor in await Rehearsal.shared.run(model,sanctuary,atlas) }
+                #endif
+                sanctuary.visible=a.contains("--worldgenesis")
                 if let i=a.firstIndex(of:"--open"),a.indices.contains(i+1),let d=model.entries.first(where:{$0.id==a[i+1]}) {model.open(d)}
-                if a.contains("--worldseed"), !worldseedDrafts.isEmpty { worldseedReview = true }
+                if ProcessInfo.processInfo.environment["FINALVERSE_CANCEL_PROBE"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+3) {
+                        guard model.ready,model.active?.id=="garden-review" else{return}
+                        model.gardenProbe()
+                        model.askOpen = true
+                        model.infinityAsk.ask("Give a detailed extended tour of the garden in 20 paragraphs.",model:model)
+                    }
+                }
+                if a.contains("--worldseed") {model.districtOpen=true}
+                if a.contains("--horizon-draft-smoke"),
+                   let request = ProcessInfo.processInfo.environment["FINALVERSE_PRIVATE_DRAFT_SMOKE"] {
+                    runDraftSmoke(request)
+                }
                 if a.contains("--infinity-review") {review=true}
             }
         }.defaultSize(width:1120,height:780).commands{
             CommandGroup(replacing:.newItem){}
             CommandMenu("Reality"){
-                Button("Compare WORLDSEED drafts…") { worldseedReview = true }
-                    .disabled(worldseedDrafts.isEmpty)
+                Button("Compare districts…"){model.districtOpen=true}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(!model.hasDistrict)
                 Button("Reality library"){model.close()}.keyboardShortcut("l",modifiers:.command)
                 Button("Import pack…"){model.loadFile()}.keyboardShortcut("o",modifiers:.command)
                 Button("Manage storage…"){storage=true;model.manage("status")}
