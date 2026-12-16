@@ -11,8 +11,9 @@ final class Worldseed: ObservableObject {
     static let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
     static let evidence = projects.appendingPathComponent("_evidence/worldseed")
     static let auroraOptions = ["aurora-botanical", "aurora-grove"]
-    static let options = ["grove", "court", "tide"] + auroraOptions + ["promethean-grove", "promethean-soffit", "veritas-grove"]
+    static let options = ["grove", "court", "tide"] + auroraOptions + ["promethean-grove", "promethean-soffit", "veritas-grove", "sylvan-dusk"]
     static func reviewFolder(_ id: String) -> URL {
+        if id == "sylvan-dusk" {return projects.appendingPathComponent("_evidence/photon2/grove")}
         if id == "veritas-grove" {
             return projects.appendingPathComponent("_evidence/veritas/viewer").appendingPathComponent(id)
         }

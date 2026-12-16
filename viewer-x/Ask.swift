@@ -46,7 +46,7 @@ final class InfinityAsk: ObservableObject {
         guard !running, let script = InfinityAsk.assistant, let scene = model.scenePath else { return }
         token = UUID(); let ticket = token
         stamp = model.generation; epoch = model.editEpoch; viewpoint = model.station
-        let isGarden = !model.nebula
+        let isGarden = !model.nebula, dusk=model.dusk
         let place = model.active?.id ?? "local"
         let view = model.stops.indices.contains(model.station) ? model.stops[model.station] : "local"
         running = true; answer = nil; steps = []; meta = nil; error = nil; applied = []
@@ -73,6 +73,7 @@ final class InfinityAsk: ObservableObject {
                     let home = FileManager.default.homeDirectoryForCurrentUser
                     p.executableURL = home.appendingPathComponent("FinalProjects/_runtime/gateway/bin/python")
                     p.arguments = [home.appendingPathComponent(".codex/worktrees/titan06a/finalverse/tools/sentience/garden_ask.py").path]
+                    if dusk {p.arguments=[home.appendingPathComponent(".codex/worktrees/photon2/finalverse/tools/photon2/ask.py").path]}
                     p.currentDirectoryURL = dir
                     try JSONSerialization.data(withJSONObject:["site":place,"view":view,"query":String(request.prefix(900))]).write(to:state)
                     p.standardInput = try FileHandle(forReadingFrom: state)
@@ -211,7 +212,7 @@ struct AskPanel: View {
                 if !s.commands.isEmpty {
                     if isApplied(s) { Text("Applied").font(.system(size: 11, weight: .medium)).foregroundStyle(askAccent) }
                     else {
-                        Button("Apply") { guard ask.fresh(model) else {ask.error="Stale proposal. Ask again.";return}; guard model.applyProposal(s.commands,expected:ask.identities) else {ask.error="Candidate edit refused.";return}; ask.applied.insert(s.id) }
+                        Button("Apply") { guard ask.fresh(model) else {ask.error="Stale proposal. Ask again.";return}; guard (model.dusk ? model.applyReading(s.commands,target:s.target) : model.applyProposal(s.commands,expected:ask.identities)) else {ask.error="Candidate edit refused.";return}; ask.applied.insert(s.id) }
                             .font(.system(size: 11.5, weight: .medium)).help(s.commands.joined(separator: "  "))
                     }
                 }
@@ -223,7 +224,7 @@ struct AskPanel: View {
     }
     // applied and still in the candidate (an undo or reset takes it out again)
     private func isApplied(_ s: AskStep) -> Bool {
-        ask.applied.contains(s.id) && s.commands.allSatisfy { !$0.hasPrefix("edit:") || model.editLog.contains(String($0.dropFirst(5))) }
+        ask.applied.contains(s.id) && (!model.dusk || model.lampPower == 0.5) && s.commands.allSatisfy { !$0.hasPrefix("edit:") || model.editLog.contains(String($0.dropFirst(5))) }
     }
     private func icon(_ s: String) -> String { ["answered": "text.magnifyingglass", "ready to apply": "wand.and.stars", "refused": "nosign", "escalated": "person.crop.circle.badge.questionmark"][s] ?? "circle" }
     private func colour(_ s: String) -> Color { s == "ready to apply" ? askAccent : s == "answered" ? .secondary : .orange }

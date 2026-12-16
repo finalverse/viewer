@@ -145,6 +145,41 @@ final class Library: ObservableObject {
     @Published var blueWall=false
     @Published var component=0
     @Published var lampPower=1.0
+    @Published var previousPower:Double?
+    var dusk:Bool {active?.id=="sylvan-dusk" && recipe["sylvan_entity"] as? String=="reading:west:-1"}
+    func reading(_ power:Double) {
+        guard dusk, ready, power.isFinite, (0...1).contains(power), power != lampPower else{return}
+        previousPower=lampPower;lampPower=power;editEpoch+=1;send(flight:0)
+        NSLog("SYLVAN applied %.2f sequence %d",power,sequence)
+    }
+    func undoReading(){if let power=previousPower {reading(power);previousPower=nil}}
+    func applyReading(_ commands:[String],target:String)->Bool {
+        guard dusk,ready,target=="reading:west:-1",commands==["preview-half-west"] else{return false}
+        reading(0.5);return true
+    }
+    private var readingPass=0
+    private func filmWalk() {
+        let token=generation, start=ProcessInfo.processInfo.systemUptime
+        // seconds, east, height, south, yaw, pitch, vertical field
+        let stops:[[Double]]=[
+          [0,0,1.65,12.6,0,0.05,54],[5,0,1.65,2.6,0.85,0.04,60],
+          [9,-5.36,1.55,1.56,0.19,0.12,63],[11,-5.36,1.55,1.56,0.19,0.12,63],
+          [14,-5.84,1.36,-0.12,0,-0.405,55],[16,-5.84,1.36,-0.12,0,-0.405,55],
+          [19,-6.34,1.46,0.15,-0.31,0.57,64],[21,-6.34,1.46,0.15,-0.31,0.57,64],
+          [24,-5.36,1.55,1.56,0.19,0.12,63],[26,-5.36,1.55,1.56,0.19,0.12,63],
+          [30,0,1.65,2.6,0.85,0.04,60],[35,0,1.65,12.6,0,0.05,54]]
+        districtWalkTimer=Timer.scheduledTimer(withTimeInterval:1.0/60,repeats:true){[weak self] t in
+            guard let self,self.generation==token else {t.invalidate();return}
+            let sec=ProcessInfo.processInfo.systemUptime-start
+            guard let k=stops.indices.dropFirst().first(where:{stops[$0][0]>=sec}) else {t.invalidate();NSLog("SYLVAN film complete");return}
+            let a=stops[k-1],b=stops[k],u=(sec-a[0])/(b[0]-a[0])
+            func val(_ j:Int)->Double {a[j]+(b[j]-a[j])*u*u*(3-2*u)}
+            self.pose["eye"]=[val(1),val(2),val(3)]
+            self.pose["yaw"]=val(4); self.pose["pitch"]=val(5);self.pose["fov_deg"]=val(6)
+            self.lampPower=sec<10 ? 0 : sec<20 ? 1 : sec<25 ? 0.5 : 1
+            self.send(flight:0)
+        }
+    }
     func changeWall(){blueWall.toggle();send(flight:0)}
     func showComponent(_ i:Int){component=i;send(flight:0)}
     func dim(){lampPower = lampPower==1 ? 0.25 : lampPower>0 ? 0 : 1;send(flight:0)}
@@ -499,6 +534,7 @@ final class Library: ObservableObject {
             runSwitchProbe()
             return
         }
+        if dusk && CommandLine.arguments.contains("--dusk-film") {filmWalk();return}
         if district && CommandLine.arguments.contains("--worldseed-walk") {
             startWalkthrough()
             return
@@ -676,7 +712,7 @@ final class Library: ObservableObject {
         if active != nil {manage("release")}
         if process==nil, let root=root {try? FileManager.default.removeItem(at:root)}
         statusTimer?.invalidate();statusTimer=nil;nebula=false;nebulaMode=0;nebulaStatus=[:];annotations=[];editLog=[];redoLog=[];editGroups=[];redoGroups=[]
-        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;exposureAuto=true;exposureLocked=false;exposureCompensation=0;displayTransform="agx";partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false
+        radianceEngine=nil;camera=[:];cameraSequence=0;sunStrength=1;photonState=1;exposureAuto=true;exposureLocked=false;exposureCompensation=0;displayTransform="agx";partitionClosed=false;lampOffset=0;refine=false;blueWall=false;component=0;lampPower=1;lampLeft=false;previousPower=nil;readingPass=0
         process=nil; directory=nil; scene=nil;root=nil;active=nil;ready=false;busy=false;sourceOpen=false;sequence=0;recipe=[:]
     }
     func go(_ index:Int,animated:Bool=true,duration:Double=1.8) {
@@ -726,7 +762,7 @@ final class Library: ObservableObject {
     // Match actual Metal presentation log sequence values to the requested poses.
     private func startWalkthrough() {
         let start = ProcessInfo.processInfo.systemUptime
-        let isGroveBay = active?.id.hasPrefix("promethean-") == true || active?.id == "veritas-grove"
+        let isGroveBay = dusk || active?.id.hasPrefix("promethean-") == true || active?.id == "veritas-grove"
         let routeStart = isGroveBay ? 12.6 : 22.0
         let routeLength = isGroveBay ? 18.5 : 22.0
         var output: FileHandle?
@@ -744,10 +780,16 @@ final class Library: ObservableObject {
                   eye.count == 3 else { t.invalidate();return }
             let now = ProcessInfo.processInfo.systemUptime
             let elapsed = now - start
-            guard elapsed <= 22 else { t.invalidate(); self.districtWalkTimer=nil; return }
+            let time = elapsed.truncatingRemainder(dividingBy:22)
+            if self.dusk {
+                self.readingPass=ProcessInfo.processInfo.environment["SYLVAN_DIRECT"]=="1" ? 1:0
+                let power:Double=time<5 ? 0 : time<12 ? 1 : time<18 ? 0.5 : 1
+                if self.lampPower != power {NSLog("SYLVAN change %.6f %d %.1f",now,self.sequence+1,power);self.lampPower=power}
+            }
+            guard elapsed <= (self.dusk ? 155 : 22) else { t.invalidate(); self.districtWalkTimer=nil; return }
             // 11 seconds per leg. Pan to either side without leaving the accessible aisle.
-            let z = routeStart - routeLength * 0.5 * (1 - cos(elapsed * .pi / 11))
-            let yaw = 0.45 * sin(elapsed * 0.73)
+            let z = routeStart - routeLength * 0.5 * (1 - cos(time * .pi / 11))
+            let yaw = 0.45 * sin(time * .pi / 11)
             let step = min(0.1, max(-0.1,eye[2]-z))
             self.pose["yaw"] = yaw
             self.gardenStep(step*cos(yaw),right:step*sin(yaw))
@@ -852,6 +894,10 @@ final class Library: ObservableObject {
             p["exposure_lock"]=exposureLocked
             p["exposure_compensation"]=exposureCompensation
             p["display_transform"]=displayTransform
+            if dusk {
+                p["exposure_mode"]="manual";p["exposure_ev"]=0.05;p["exposure_compensation"]=0
+                p["photon_state"]=0;p["reading_power"]=lampPower;p["reading_pass"]=readingPass
+            }
             camera=p
             cameraSequence=sequence
         }

@@ -187,7 +187,13 @@ struct Journey:View {
                     Button{model.close()} label:{Label("Library",systemImage:"chevron.left")}.buttonStyle(.plain).keyboardShortcut(.escape,modifiers:[])
                     Divider().frame(height:18)
                     Text(item.title).font(.headline)
-                    if model.district {
+                    if model.dusk {
+                        Button {model.reading(model.lampPower==1 ? 0.5 : model.lampPower==0 ? 1 : 0)} label:{
+                            Label("Lamp  \(Int(model.lampPower*100))%",systemImage:model.lampPower>0 ? "lightbulb.fill":"lightbulb")
+                        }.keyboardShortcut("l",modifiers:[]).help("Cycle full, half and off · L")
+                        Button { model.undoReading() } label:{Image(systemName:"arrow.uturn.backward")}
+                           .accessibilityLabel("Undo lamp change").disabled(model.previousPower==nil).keyboardShortcut("z",modifiers:.command)
+                    } else if model.district {
                         Button {model.districtOpen=true} label:{Label("Compare",systemImage:"rectangle.split.3x1")}
                         Text("Proposal").font(.caption).foregroundStyle(accent)
                     }
@@ -230,11 +236,11 @@ struct Journey:View {
                                 .background(model.station==idx ? accent:Color.clear,in:Capsule())}
                                 .buttonStyle(.plain).keyboardShortcut(KeyEquivalent(Character(String(idx+1))),modifiers:[])
                         }
-                        if model.radianceEngine != nil {
+                        if model.radianceEngine != nil && !model.dusk {
                             Button{model.toggleSun()} label:{Image(systemName:model.sunStrength>0 ? "sun.max.fill":"cloud.fill")}
                                 .keyboardShortcut("l",modifiers:[]).help("Toggle direct and bounced sunlight · L")
                         }
-                        if model.radianceEngine != nil {
+                        if model.radianceEngine != nil && !model.dusk {
                             Menu(["Morning","Overcast","Golden hour","Night"][model.photonState-1]){
                                 ForEach(1...4,id:\.self){ i in
                                     Button(["Morning","Overcast","Golden hour","Night"][i-1]){model.lighting(i)}
