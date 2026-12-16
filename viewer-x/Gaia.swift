@@ -20,6 +20,9 @@ struct GaiaView:View {
         return "OBSERVED  /  NASA BLUE MARBLE"
     }
     var body:some View {
+        if c.lab {CaptureLab(camera:c)}else{journey}
+    }
+    var journey:some View {
         ZStack{
             Color.black.overlay {
                 AtlasSurface(camera:c).accessibilityLabel("Storm Planetary · Earth to Montréal")
@@ -43,6 +46,7 @@ struct GaiaView:View {
                     Text("FINALVERSE").tracking(3).bold()
                     Divider().frame(height:16)
                     Text(c.renderScale==2 ? "AETHER   4K":"AETHER").tracking(1.5).foregroundStyle(mint)
+                    Button("Capture lab"){c.lab=true}
                     Button("Jardin de Chine  ↘"){c.walk = .zero;c.pitch=0;c.yaw=0;c.approach(36,max(3,min(13,log(c.range/36))))}.buttonStyle(.borderedProminent).tint(mint).foregroundStyle(.black).disabled(!c.localReady || g.busy)
                     Spacer()
                     Text(c.status).font(.callout)

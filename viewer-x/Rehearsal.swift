@@ -117,6 +117,42 @@ final class CaptureDelegate:NSObject,SCRecordingOutputDelegate {
             camera.observed=false;camera.decision=false;camera.viewpoint(2);g.studyOpen=false
             event("16   /   Jardin de Chine     •     Private review")
             await pause(4000)
+            if ProcessInfo.processInfo.environment["FV_RECORD_CAPTURE"]=="1"{
+                event("17   /   Indoor study     •     Separate optical frame")
+                let lab=CaptureStudy.shared
+                camera.lab=true
+                for _ in 0..<80 {if lab.renderer != nil{break};await pause(100)}
+                guard lab.renderer != nil else{exit(20)}
+                await pause(2600)
+                for mode in [3,2,4,5,0,1,2]{
+                    lab.settings.mode=mode
+                    event("18   /   "+["Surface mesh","Point discs","Hybrid depth","Withheld photo","Error map","View support"][mode])
+                    await pause(2100)
+                }
+                lab.settings.lamp=0;event("19   /   Reject edge     •     Incomplete support")
+                await pause(2900)
+                lab.settings.lamp=1;lab.settings.power=1
+                event("20   /   Inboard     •     Generated object only")
+                await pause(2500)
+                for k in 1...100 {
+                    let t=Float(k)*Float.pi/100
+                    lab.settings.x=0.035*sin(2*t)
+                    lab.settings.zoom=1+0.22*sin(t)
+                    lab.settings.power=1-Float(k)/200
+                    await pause(38)
+                }
+                event("21   /   Half power     •     Baked room unchanged")
+                await pause(1900)
+                lab.settings=CaptureSettings()
+                for i in [1,2,3]{
+                    lab.settings.shot=i
+                    event(i==3 ? "23   /   D0     •     Original image gate still open":"22   /   D1     •     Measured geometry")
+                    await pause(2500)
+                }
+                lab.settings=CaptureSettings();camera.lab=false
+                event("24   /   Return to garden     •     No saved edits")
+                await pause(2500)
+            }
             try await stream.stopCapture()
             for _ in 0..<100 {if delegate.complete {exit(0)};await pause(100)}
             exit(9)
