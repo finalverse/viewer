@@ -27,8 +27,12 @@ if [[ -n "${FINALVERSE_INFINITY_SOURCE:-}" ]]; then   # tools/infinity of the fi
     for f in __init__ assist reality planner; do cp "$FINALVERSE_INFINITY_SOURCE/$f.py" "$app/Contents/Resources/infinity/tools/infinity/"; done
 fi
 testOptions=()
+if [[ -n "${STORM_ECHO_SOURCE:-}" ]]; then
+    testOptions=(-D TERRA_NOVA Echo*.swift "$STORM_ECHO_SOURCE/Echo.swift")
+    cp "$ECHO_CONTENT"/Echo.{vertex,index,metal,sha} "$app/Contents/Resources/"
+fi
 if [[ "${WG_BUILD_REHEARSAL:-0}" == "1" ]]; then
-    testOptions=(-D WG_REHEARSAL Rehearsal.swift -framework ScreenCaptureKit -framework CoreMedia)
+    testOptions+=(-D WG_REHEARSAL Rehearsal.swift -framework ScreenCaptureKit -framework CoreMedia)
 fi
 cp "$STORM_RADIANCE_SOURCE/../gaia/Atlas.metal" "$app/Contents/Resources/"
 cp "$STORM_RADIANCE_SOURCE/../aether/Street.metal" "$app/Contents/Resources/"

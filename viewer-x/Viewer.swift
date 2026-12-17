@@ -380,6 +380,9 @@ struct Storage:View{
     }
     var body:some Scene{
         WindowGroup("Finalverse Viewer X"){
+            #if TERRA_NOVA
+            EchoView()
+            #else
             Group{
                 if let d=model.active {
                     HStack(spacing:0) {
@@ -429,7 +432,9 @@ struct Storage:View{
                 }
                 if a.contains("--infinity-review") {review=true}
             }
-        }.defaultSize(width:1120,height:780).commands{
+            #endif
+        }.defaultSize(width:CommandLine.arguments.contains("--echo") ? 1184:1120,height:CommandLine.arguments.contains("--echo") ? 666:780).commands{
+            #if !TERRA_NOVA
             CommandGroup(replacing:.newItem){}
             CommandMenu("Reality"){
                 Button("Compare districts…"){model.districtOpen=true}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(!model.hasDistrict)
@@ -439,6 +444,9 @@ struct Storage:View{
                 Divider()
                 Button("INFINITY proposals…"){review=true}.keyboardShortcut("i",modifiers:[.command,.shift])
             }
+            #else
+            CommandGroup(replacing:.newItem){}
+            #endif
         }
     }
 }
