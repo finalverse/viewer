@@ -25,7 +25,10 @@ final class OperatorSession: ObservableObject {
     let testID = UUID().uuidString.lowercased()
     var directory: String { "praxis-test-" + testID }
   #else
-    let directory = "review"
+    let fixture: String? =
+      CommandLine.arguments.contains("--praxis-walk") && !PraxisRoute.enabled
+      ? UUID().uuidString.lowercased() : nil
+    var directory: String { fixture.map { "praxis-test-" + $0 } ?? "review" }
   #endif
   private var job: Process?
   func stopQuestion() {
@@ -79,7 +82,7 @@ final class OperatorSession: ObservableObject {
     #if PRAXIS_TEST
       p.arguments = ["-m", "tools.praxis.probe", testID]
     #else
-      p.arguments = ["-m", "tools.praxis.api"]
+      p.arguments = fixture.map { ["-m", "tools.praxis.probe", $0] } ?? ["-m", "tools.praxis.api"]
     #endif
     p.standardInput = pipe
     p.standardOutput = reply

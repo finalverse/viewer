@@ -5,6 +5,7 @@ struct RealityLab: View {
   @ObservedObject var camera: AtlasCamera
   @ObservedObject var study = CaptureStudy.shared
   @StateObject private var session = OperatorSession()
+  @StateObject private var walk = PraxisWalk()
   @State private var question = ""
   @State private var witness = ""
   @State private var start: CaptureSettings?
@@ -20,7 +21,30 @@ struct RealityLab: View {
     session.answer = ""
   }
   var body: some View {
+    if PraxisRoute.enabled {
+      ZStack {
+        Color.black
+        if let r = study.renderer {
+          LabSurface(renderer: r, settings: study.settings, scale: camera.renderScale)
+            .aspectRatio(16 / 9, contentMode: .fit)
+        } else {
+          ProgressView("Loading measurement route…")
+        }
+      }.onAppear { study.load() }
+    } else {
+      workspace.allowsHitTesting(!PraxisWalk.active)
+    }
+  }
+  private var workspace: some View {
     VStack(spacing: 14) {
+      if PraxisWalk.active {
+        HStack {
+          Text("DISPOSABLE TEST").bold().foregroundColor(.orange)
+          Divider().frame(height: 18)
+          Text(walk.caption).font(.headline)
+          Spacer()
+        }.padding(10).background(mint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+      }
       HStack(spacing: 16) {
         Button("‹  Atlas") { camera.lab = false }.disabled(frozen)
         Text("P R A X I S").font(.headline).foregroundStyle(mint)
@@ -96,7 +120,11 @@ struct RealityLab: View {
     }.padding(20).tint(mint).preferredColorScheme(.dark).background(ink)
       .onAppear {
         study.load()
-        session.send("inspect")
+        if PraxisWalk.active {
+          Task { await walk.run(study, session) }
+        } else {
+          session.send("inspect")
+        }
       }
       .onChange(of: session.opened) { _ in
         guard let state = session.data?.state else { return }
@@ -191,6 +219,9 @@ struct RealityLab: View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Private desk   /   R\(state.revision)").font(.title2.bold())
       Text("\(titles[state.scope])  ·  \(state.edition)  ·  \(d.observations) evidence updates")
+      if let latest = d.timeline.last {
+        Text("WorldLine   ·   " + latest).font(.caption.monospaced()).foregroundStyle(mint)
+      }
       if state.edition != "Original" && state.edition != state.suggest {
         Text("Saved lamp needs review. Hidden until resolved.").foregroundStyle(.orange)
       }

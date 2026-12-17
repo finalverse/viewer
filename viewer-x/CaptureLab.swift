@@ -29,15 +29,20 @@ struct LabSurface: NSViewRepresentable {
   let renderer: CaptureRenderer, settings: CaptureSettings, scale: Int
   final class Delegate: NSObject, MTKViewDelegate {
     let renderer: CaptureRenderer
+    let route = PraxisRoute()
     var settings = CaptureSettings()
     init(_ r: CaptureRenderer) { renderer = r }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
+      let tick = CACurrentMediaTime()
       guard let frame = view.currentDrawable, let z = view.depthStencilTexture,
         let c = renderer.queue.makeCommandBuffer()
       else { return }
       do {
-        try renderer.encode(c, frame.texture, z, settings)
+        let acquired=CACurrentMediaTime()
+        let state=route?.state(tick) ?? settings
+        try renderer.encode(c, frame.texture, z, state)
+        route?.trace(frame,c,state,tick,acquired,view)
         c.present(frame)
         c.commit()
       } catch { NSLog("Capture encoding failed") }
@@ -47,10 +52,11 @@ struct LabSurface: NSViewRepresentable {
   func makeNSView(context: Context) -> MTKView {
     let v = MTKView(frame: .zero, device: renderer.device)
     v.depthStencilPixelFormat = .depth32Float
-    v.isPaused = true
-    v.enableSetNeedsDisplay = true
+    v.isPaused = !PraxisRoute.enabled
+    v.enableSetNeedsDisplay = !PraxisRoute.enabled
+    v.preferredFramesPerSecond = PraxisRoute.enabled ? (NSScreen.main?.maximumFramesPerSecond ?? 60) : 60
     v.autoResizeDrawable = false
-    v.drawableSize = CGSize(width: 1440 * scale, height: 1080 * scale)
+    v.drawableSize = CGSize(width: (PraxisRoute.enabled ? 1920 : 1440) * scale, height: 1080 * scale)
     v.delegate = context.coordinator
     return v
   }
