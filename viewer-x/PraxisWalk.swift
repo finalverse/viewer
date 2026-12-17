@@ -17,6 +17,9 @@ private final class WindowMovie: NSObject, SCRecordingOutputDelegate {
 @MainActor final class PraxisWalk: ObservableObject {
   static let active = CommandLine.arguments.contains("--praxis-walk") && !PraxisRoute.enabled
   @Published var caption = "Checking capture and disposable edition"
+  @Published var survey = false
+  @Published var stage = 0
+  let assistant = SurveyQuestion()
   private var started = false
   func run(_ lab: CaptureStudy, _ session: OperatorSession) async {
     guard Self.active, !started else { return }
@@ -88,6 +91,33 @@ private final class WindowMovie: NSObject, SCRecordingOutputDelegate {
         lab.settings.x = 0.012 * sin(a)
         lab.settings.zoom = 1 + 0.045 * (1 - cos(a))
         await sleep(20)
+      }
+      if lab.renderer?.lens != nil {
+        lab.settings = CaptureSettings(mode: 3)
+        await step("Source   /   withheld frame 708, for inspection only")
+        lab.settings = CaptureSettings(appearance: 0)
+        await step("Old fusion   /   identical camera")
+        lab.settings = CaptureSettings()
+        await step("Reprojection   /   training RGB on supported geometry")
+        survey = true
+        await step("Independent tabletop   /   original candidates")
+        for i in 0...1 {
+          stage = i
+          await sleep(400)
+          assistant.ask(i)
+          for _ in 0..<400 {
+            if !assistant.busy { break }
+            await sleep(50)
+          }
+          guard !assistant.busy, !assistant.answer.isEmpty else { exit(21) }
+          await step("Observed tabletop   /   " + assistant.answer, 2700)
+        }
+        stage = 2
+        await step("Closer surfaces   /   inspect the physical overlap at L02", 3000)
+        guard await assistant.verifyFixture() else { exit(22) }
+        await step(
+          "Disposable survey   /   Stale approval refused   ·   Restored R3 with both scans", 2700)
+        survey = false
       }
       lab.settings = CaptureSettings(mode: 5)
       await step("02    Source support   /   Dark gaps remain unknown")

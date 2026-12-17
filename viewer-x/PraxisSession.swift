@@ -78,7 +78,14 @@ final class OperatorSession: ObservableObject {
     let pipe = Pipe()
     let reply = Pipe()
     p.executableURL = base.appendingPathComponent("_runtime/research/bin/python")
-    p.currentDirectoryURL = home.appendingPathComponent(".codex/worktrees/praxis/finalverse")
+    let study = Bundle.main.url(forResource: "lens", withExtension: "json") != nil
+    p.currentDirectoryURL = home.appendingPathComponent(
+      study ? ".codex/worktrees/praxis11b/finalverse" : ".codex/worktrees/praxis/finalverse")
+    if study {
+      p.environment = ProcessInfo.processInfo.environment.merging(["PRAXIS_STUDY": "1"]) { _, new in
+        new
+      }
+    }
     #if PRAXIS_TEST
       p.arguments = ["-m", "tools.praxis.probe", testID]
     #else

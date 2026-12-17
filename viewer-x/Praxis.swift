@@ -6,6 +6,7 @@ struct RealityLab: View {
   @ObservedObject var study = CaptureStudy.shared
   @StateObject private var session = OperatorSession()
   @StateObject private var walk = PraxisWalk()
+  @State private var focus = -1
   @State private var question = ""
   @State private var witness = ""
   @State private var start: CaptureSettings?
@@ -47,14 +48,21 @@ struct RealityLab: View {
       }
       HStack(spacing: 16) {
         Button("‹  Atlas") { camera.lab = false }.disabled(frozen)
+        if study.renderer?.lens != nil {
+          Button(walk.survey ? "‹  Freiburg" : "Observed change  ›") { walk.survey.toggle() }
+            .disabled(frozen)
+        }
         Text("P R A X I S").font(.headline).foregroundStyle(mint)
-        Text("Reality Lab   /   Freiburg").foregroundStyle(.secondary)
+        Text(walk.survey ? "Reality Lab   /   OCID" : "Reality Lab   /   Freiburg").foregroundStyle(
+          .secondary)
         Spacer()
         Label("Private edition", systemImage: "lock").font(.callout)
         Button("Refresh") { session.send("inspect") }.disabled(frozen)
       }
       Divider()
-      if let r = study.renderer {
+      if walk.survey {
+        SurveyPanel(stage: $walk.stage, assistant: walk.assistant)
+      } else if let r = study.renderer {
         HStack(alignment: .top, spacing: 20) {
           VStack(spacing: 12) {
             HStack {
@@ -69,6 +77,40 @@ struct RealityLab: View {
             Picker("Display", selection: $study.settings.mode) {
               ForEach(modes.indices, id: \.self) { i in Text(modes[i]).tag(i) }
             }.pickerStyle(.segmented).labelsHidden().disabled(session.pending != nil)
+            if let lens = r.lens, s.shot != 1 {
+              HStack {
+                Picker("Color", selection: $study.settings.appearance) {
+                  Text("Live 02").tag(0)
+                  Text("Reprojected").tag(1)
+                  Text("Detail test").tag(2)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 370).disabled(s.mode >= 3)
+                Spacer()
+                if s.shot == 0 {
+                  Picker("Next view", selection: $focus) {
+                    Text("Off").tag(-1)
+                    ForEach(lens.cards.indices, id: \.self) { i in Text(lens.cards[i].name).tag(i) }
+                  }.fixedSize().onChange(of: focus) { i in
+                    if i >= 0 { study.settings = CaptureSettings(mode: 5) }
+                  }
+                }
+              }
+              if s.shot == 0 && lens.cards.indices.contains(focus) && s.mode == 5 {
+                let c = lens.cards[focus]
+                Text(
+                  String(
+                    format:
+                      "Replay %d   ·   camera offset %+.0f, %+.0f, %+.0f cm   ·   %d new hits   ·   %+d vs nearest",
+                    c.frame, c.offset[0] * 100, c.offset[1] * 100, c.offset[2] * 100, c.gain,
+                    c.extra)
+                ).foregroundColor(mint)
+                Text(
+                  String(
+                    format:
+                      "3 → 4 photos   /   %.2f%% precision vs %.2f%%   ·   %d gaps remain   ·   No route certified",
+                    100 * c.precision, 100 * c.nearest, c.unknown)
+                ).font(.caption)
+              }
+            }
             Spacer(minLength: 0)
             surface(r)
             Spacer(minLength: 0)
@@ -186,7 +228,35 @@ struct RealityLab: View {
               region = "Desk scene"
             }
             witness = "\(region)  ·  \(x), \(y)   /   \(value)   /   \(status)"
+            if let lens = r.lens, s.shot != 1 && n > 0 {
+              let bits = ptr.load(fromByteOffset: 12, as: UInt32.self)
+              let ids = lens.train.indices.filter { bits & (1 << $0) != 0 }.prefix(4)
+              witness +=
+                "   ·   Frames " + ids.map { String(lens.train[$0]) }.joined(separator: ", ")
+            } else if z <= 0 {
+              witness += "   ·   No depth consensus"
+            }
           }
+        if let lens = r.lens, lens.cards.indices.contains(focus), s.shot == 0 && s.mode == 5 {
+          let c = lens.cards[focus]
+          let rect = c.rect
+          let scale = g.size.width / 640
+          let end = CGPoint(
+            x: CGFloat(rect[0] + rect[2] / 2) * scale, y: CGFloat(rect[1] + rect[3] / 2) * scale)
+          let origin = CGPoint(
+            x: end.x + CGFloat(c.offset[0]) * 560 * scale,
+            y: end.y + CGFloat(c.offset[1]) * 560 * scale)
+          Path { line in
+            line.addRect(
+              CGRect(
+                x: CGFloat(rect[0]) * scale, y: CGFloat(rect[1]) * scale,
+                width: CGFloat(rect[2]) * scale, height: CGFloat(rect[3]) * scale))
+            line.move(to: origin)
+            line.addLine(to: end)
+          }.stroke(.orange, style: StrokeStyle(lineWidth: 2, dash: [6, 4])).allowsHitTesting(false)
+          Image(systemName: "camera.fill").foregroundColor(.orange).position(origin)
+            .allowsHitTesting(false)
+        }
       }
     }.clipShape(RoundedRectangle(cornerRadius: 10))
   }
@@ -227,7 +297,9 @@ struct RealityLab: View {
       }
       Text("World \(state.world.prefix(8))   •   Head \(state.head.prefix(10))").font(
         .caption.monospaced())
-      if let p = session.pending {
+      if !PraxisWalk.active && study.renderer?.lens != nil {
+        Text("Preview only   ·   Original edition protected").font(.caption)
+      } else if let p = session.pending {
         Text(p.title).foregroundStyle(mint).bold()
         Text("local-owner   /   \(p.operation)   /   Expires in 5 min").font(.caption)
         Text("World " + state.world + "\nHead " + state.head + "\nEvidence " + state.evidence)
@@ -301,7 +373,7 @@ struct RealityLab: View {
           Slider(value: $study.settings.power, in: 0...1)
           Text("\(Int(s.power*100))%")
         }.disabled(frozen)
-        if let st = session.data?.state,
+        if PraxisWalk.active || study.renderer?.lens == nil, let st = session.data?.state,
           st.scope == s.shot && item.name == best.name && st.edition != item.name
         {
           Button("Review \(item.name) placement") {
