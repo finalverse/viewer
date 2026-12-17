@@ -20,7 +20,7 @@ struct GaiaView:View {
         return "OBSERVED  /  NASA BLUE MARBLE"
     }
     var body:some View {
-        if c.lab {CaptureLab(camera:c)}else{journey}
+        if c.lab && CommandLine.arguments.contains("--praxis") {RealityLab(camera:c)}else if c.lab {CaptureLab(camera:c)}else{journey}
     }
     var journey:some View {
         ZStack{

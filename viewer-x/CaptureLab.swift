@@ -13,7 +13,7 @@ final class CaptureStudy: ObservableObject {
     failure = false
     DispatchQueue.global(qos: .userInitiated).async {
       let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-        "FinalProjects/_workspace/aletheia/pack")
+        CommandLine.arguments.contains("--praxis") ? "FinalProjects/_workspace/praxis/lab" : "FinalProjects/_workspace/aletheia/pack")
       let r = Bundle.main.url(forResource: "Capture", withExtension: "metal").flatMap {
         try? CaptureRenderer(root: root, shader: $0)
       }
