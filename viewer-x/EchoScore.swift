@@ -1,18 +1,90 @@
 import AVFoundation
 import Foundation
 
-/// Eight bounded, precomputed voices. Pulse and audio use the same scene clock.
+/// One source node survives output route changes. The render callback never starts
+/// a player or waits on the UI. All voice samples are immutable after configuration.
+private final class RiverBus: @unchecked Sendable {
+  private struct Voice {
+    var sample: AVAudioPCMBuffer?
+    var offset = 0
+    var left: Float = 0
+    var right: Float = 0
+  }
+  private var channels = Array(repeating: Voice(), count: 8)
+  private let lock = NSLock()
+  private var cursor = 2
+  private var silent = false
+  func silence(_ muted: Bool) {
+    lock.lock()
+    defer { lock.unlock() }
+    silent = muted
+    if muted { for i in 2..<8 { channels[i].sample = nil } }
+  }
+  func bed(_ wind: AVAudioPCMBuffer, _ river: AVAudioPCMBuffer) {
+    channels[0].sample = wind
+    channels[1].sample = river
+  }
+  func spatial(_ x: Float, _ shade: Bool) {
+    lock.lock()
+    defer { lock.unlock() }
+    let w = min(1, max(0, (x + 11) / 22))
+    for i in 0..<2 {
+      let gain = i == 0 ? cos(w * .pi / 2) * (shade ? 0.22 : 1) : sin(w * .pi / 2)
+      let pan = max(-1, min(1, i == 0 ? -x / 9 : (-12 - x) / 15))
+      channels[i].left = gain * sqrt(0.5 * (1 - pan))
+      channels[i].right = gain * sqrt(0.5 * (1 + pan))
+    }
+  }
+  func enqueue(_ pcm: AVAudioPCMBuffer, _ pan: Float) {
+    lock.lock()
+    defer { lock.unlock() }
+    let q = max(-1, min(1, pan))
+    channels[cursor] = Voice(
+      sample: pcm, offset: 0, left: sqrt(0.5 * (1 - q)), right: sqrt(0.5 * (1 + q)))
+    cursor = 2 + (cursor - 1) % 6
+  }
+  func fill(_ size: Int, _ output: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+    let buffers = UnsafeMutableAudioBufferListPointer(output)
+    for b in buffers { if let raw = b.mData { memset(raw, 0, Int(b.mDataByteSize)) } }
+    guard buffers.count == 2, let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+      let r = buffers[1].mData?.assumingMemoryBound(to: Float.self), lock.try()
+    else { return noErr }
+    defer { lock.unlock() }
+    guard !silent else { return noErr }
+    for i in channels.indices {
+      guard let sample = channels[i].sample, let src = sample.floatChannelData?[0] else { continue }
+      let left = channels[i].left
+      let right = channels[i].right
+      let count = Int(sample.frameLength)
+      var offset = channels[i].offset
+      for j in 0..<size {
+        if offset >= count {
+          if i > 1 {
+            channels[i].sample = nil
+            break
+          }
+          offset = 0
+        }
+        l[j] += src[offset] * left
+        r[j] += src[offset] * right
+        offset += 1
+      }
+      channels[i].offset = offset
+    }
+    return noErr
+  }
+}
 final class EchoScore {
   private let engine = AVAudioEngine()
-  private var voices = [AVAudioPlayerNode]()
+  private let river = RiverBus()
   private var samples = [Character: AVAudioPCMBuffer]()
-  private var next = 2
+
   private var observer: NSObjectProtocol?
   var muted = false {
     didSet {
       guard oldValue != muted else { return }
       mix()
-      if muted { for voice in voices { voice.stop() } } else if engine.isRunning { background() }
+      river.silence(muted)
     }
   }
   var volume: Float = 0.52 { didSet { mix() } }
@@ -22,13 +94,10 @@ final class EchoScore {
   func mix() { engine.mainMixerNode.outputVolume = muted ? 0 : volume }
   func configure() {
     let fmt = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-    for _ in 0..<8 {
-      let node = AVAudioPlayerNode()
-      engine.attach(node)
-      engine.connect(node, to: engine.mainMixerNode, format: fmt)
-      voices.append(node)
-    }
-    for (ch, freq) in zip("123thbwr", [293.665, 369.994, 440, 821, 73.416, 880, 146.832, 81.0]) {
+    for (ch, freq) in zip(
+      "123thbwracfg",
+      [293.665, 369.994, 440, 821, 73.416, 880, 146.832, 81.0, 1174.66, 1479.98, 587.33, 739.99])
+    {
       let ambient = ch == "w" || ch == "r"
       let count = ambient ? 176400 : 88200
       let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(count))!
@@ -45,6 +114,13 @@ final class EchoScore {
         if ch == "3" || ch == "b" { y += 0.43 * sin(phase * 2.773) + 0.12 * sin(phase * 4.15) }
         if ch == "h" { y = sin(phase + sin(3 * t)) + 0.51 * sin(phase * 1.501) }
         if ch == "t" { y = (4 * drift + sin(phase)) * exp(-23 * t) }
+        if ch == "a" || ch == "c" { y = sin(phase) + 0.35 * sin(phase * 2.82) }
+        if ch == "f" || ch == "g" {
+          let breath = 0.65 * sin(t * 32) * min(1, t * 3)
+          y =
+            (sin(phase + breath) + 0.14 * sin(phase * 2) + 0.13 * drift) * min(1, t * 20)
+            * exp(1.6 * t)
+        }
         if ambient { y = ch == "r" ? drift * 0.44 : 0.091 * (sin(phase) + 0.39 * sin(phase * 1.5)) }
         let envelope =
           ambient
@@ -54,6 +130,15 @@ final class EchoScore {
       }
       samples[ch] = b
     }
+    river.bed(samples["w"]!, samples["r"]!)
+    river.silence(muted)
+    river.spatial(-12, false)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+    let node = AVAudioSourceNode(format: format) { [river] _, _, n, output in
+      river.fill(Int(n), output)
+    }
+    engine.attach(node)
+    engine.connect(node, to: engine.mainMixerNode, format: format)
     observer = NotificationCenter.default.addObserver(
       forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
     ) { [weak self] _ in self?.resume() }
@@ -68,35 +153,17 @@ final class EchoScore {
         return
       }
       mix()
-      if !muted { background() }
-    }
-  }
-  private func background() {
-    guard voices.count == 8 else { return }
-    for (i, k) in "wr".enumerated() {
-      voices[i].stop()
-      voices[i].scheduleBuffer(samples[k]!, at: nil, options: .loops)
-      voices[i].play()
+
     }
   }
   func pause(_ yes: Bool) {
     suspended = yes
     if yes { engine.pause() } else { resume() }
   }
-  func location(_ x: Float) {
-    guard voices.count == 8 else { return }
-    voices[0].pan = max(-1, min(1, -x / 9))
-    voices[0].volume = shade ? 0 : 1
-    voices[1].pan = max(-1, min(1, (-12 - x) / 15))
-  }
+  func location(_ x: Float) { river.spatial(x, shade) }
   func play(_ ch: Character, pan: Float = 0) {
     guard let audio = samples[ch], engine.isRunning, !suspended, !muted else { return }
-    let v = voices[next]
-    next = 2 + (next - 1) % 6
-    v.stop()
-    v.pan = pan
-    v.scheduleBuffer(audio)
-    v.play()
+    river.enqueue(audio, pan)
   }
   // Diagnostic capture is restricted to this app’s own synthesizer bus.
   func capture(_ path: String) throws {

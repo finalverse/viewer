@@ -1,3 +1,4 @@
+import AVFoundation
 import GameController
 import MetalKit
 import SwiftUI
@@ -20,6 +21,12 @@ struct EchoState: Decodable {
     let line: String
     let valid: Bool
   }
+  struct Civic: Decodable {
+    let head, worker, work: String
+    let tick, completed, reserved, available, spent: Int
+    let turns: [String: Int]
+  }
+  let civic: Civic
   let actor, world, head, edition, motif, phrase, patch: String
   let stage, revision: Int
   let revoked: Bool
@@ -32,8 +39,12 @@ struct EchoState: Decodable {
   let surface = EchoSurface(
     frame: NSRect(x: 0, y: 0, width: 1184, height: 666), device: MTLCreateSystemDefaultDevice())
   let sound = EchoScore()
+  @Published var invitation = Invitation.silent
+  var directionID = UUID(), director: Process?, suggestion = ""
+  var guide: AVAudioPlayer?
+  @Published var hiddenHUD = false
   let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
-  var root: URL { home.appendingPathComponent("_workspace/titan12b") }
+  var root: URL { home.appendingPathComponent("_workspace/titan12c") }
   @Published var state: EchoState?
   @Published var busy = false
   @Published var journal = false
@@ -103,13 +114,23 @@ struct EchoState: Decodable {
       surface.clock = { [weak self] dt in self?.advance(dt) }
       hold = FileManager.default.fileExists(
         atPath: root.appendingPathComponent("layers/frozen").path)
+      if portrait {
+        surface.studio = true
+        surface.closeUp = 1
+        surface.range = 5.5
+        surface.yaw = -0.063
+        playTake()
+        return
+      }
       if atelier {
         openAtelier()
         return
       }
-      if #available(macOS 15.0, *), automation {
+      if #available(macOS 15.0, *), automation, !measuring {
         surface.trace = { row in
-          if row.hasPrefix("P,") || row.hasPrefix("S,") { NSLog("Frame %@", row) }
+          if row.hasPrefix("P,") || row.hasPrefix("S,") || row.hasPrefix("K,") {
+            NSLog("Frame %@", row)
+          }
         }
         if CommandLine.arguments.contains("--echo-still") {
           still = true
@@ -127,6 +148,7 @@ struct EchoState: Decodable {
       mute = CommandLine.arguments.contains("--echo-mute")
       sound.muted = mute
       sound.configure()
+      if measuring { Task { await self.measure() } }
       send(open: true)
     } catch {
       instruction = "The private scene could not be verified. Reopen with the chapter launcher."
@@ -154,7 +176,7 @@ struct EchoState: Decodable {
     }
     proc.executableURL = home.appendingPathComponent("_runtime/research/bin/python")
     proc.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".codex/worktrees/titan12b/finalverse")
+      .appendingPathComponent(".codex/worktrees/titan12c/finalverse")
     proc.environment = [
       "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
       "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "PYTHONDONTWRITEBYTECODE": "1",
@@ -195,7 +217,23 @@ struct EchoState: Decodable {
           self.instruction = "No verified response. Close and reopen to check the saved chapter."
           return
         }
+        self.stopDirection()
+        guard s.civic.head == s.head, s.civic.completed == s.stage,
+          s.civic.spent + s.civic.reserved + s.civic.available == 56
+        else {
+          self.instruction = "The settlement needs a verified world snapshot."
+          return
+        }
         self.state = s
+        self.surface.civicStage = Float(s.civic.completed)
+        if open { self.surface.projects = self.surface.civicStage }
+        NSLog("Civic %@ • %@ • stage %d", s.civic.worker, s.civic.work, s.stage)
+        if open {
+          self.invitation = .silent
+          self.surface.cue = -1
+          self.surface.signature = 0
+        }
+        if s.stage > 1 { self.invitation = .silent }
         self.returning = s.stage == 9 && s.deed != nil && (open || self.returning)
         self.live = false
         self.line = ""
@@ -214,7 +252,15 @@ struct EchoState: Decodable {
         }
         self.sound.shade = s.stage == 7
         self.updatePlace()
-        if self.page == 4 { self.queue("12-") } else { self.replay() }
+        if self.page == 4 {
+          self.queue("12-")
+        } else if self.stage == 0 {
+          self.queue("1-")
+        } else if self.stage == 1 {
+          self.invite()
+        } else {
+          self.replay()
+        }
         if self.returning {
           self.line =
             s.motif == "River"
@@ -249,6 +295,14 @@ struct EchoState: Decodable {
     for (i, ch) in track.enumerated() { timeline.append((elapsed + Double(i) * 0.56, ch, 0)) }
   }
   func replay() {
+    if portrait {
+      playTake()
+      return
+    }
+    if page == 1 {
+      invite()
+      return
+    }
     guard let b = beat else { return }
     switch b.cue {
     case "question": queue("12-")
@@ -278,6 +332,8 @@ struct EchoState: Decodable {
   var held = Set<Int>()
   func advance(_ dt: Double) {
     elapsed += dt
+    perform(dt)
+    if portrait { return }
     if !atelier, let pad = GCController.controllers().first?.extendedGamepad {
       for (index, binding) in [
         (pad.buttonA, " "), (pad.buttonB, "1"), (pad.buttonX, "2"), (pad.buttonY, "3"),
@@ -300,8 +356,8 @@ struct EchoState: Decodable {
     }
     if let t = goal {
       let d = t - surface.position
-      let step = Float(dt) * 2.15
-      if abs(d) < step || still {
+      let step = Float(dt) * 1.48
+      if abs(d) < step {
         surface.position = t
         goal = nil
       } else {
@@ -314,6 +370,7 @@ struct EchoState: Decodable {
       if ch != "-" {
         if pan < -0.8 { calfTime = elapsed }
         sound.play(ch, pan: pan)
+        if measuring { print("A,\(CACurrentMediaTime()),\(elapsed),\(ch),\(sound.healthy)") }
         if automation {
           NSLog(
             "Cue %@ %.6f %.6f %.6f %d", String(ch), time, elapsed, CACurrentMediaTime(), revision)
@@ -322,7 +379,9 @@ struct EchoState: Decodable {
       }
       let names: [Character: String] = [
         "1": "●   Pool", "2": "◆   Leaf", "3": "✦   Star", "-": "·  ·  ·    A missing beat",
-        "t": "Chisel", "b": "Blossom", "h": "Whale song",
+        "a": "Sprite   ·   First ripple", "c": "Sprite   ·   Second ripple",
+        "f": "Elara   ·   Low flute", "g": "Elara   ·   High flute", "t": "Chisel", "b": "Blossom",
+        "h": "Whale song",
       ]
       caption =
         (pan > 0 ? "Anya   " : pan < -0.8 ? "Calf   " : pan < 0 ? "Lumi   " : "")
@@ -342,13 +401,20 @@ struct EchoState: Decodable {
     updatePlace()
   }
   func go(_ x: Float) {
-    surface.range = 5.5
-    surface.yaw = 0
+    if stage == 1 && abs(x + 12) > 1 { interrupt() }
     goal = x
     instruction = ""
   }
   func answer(_ k: String) {
     guard !busy, near, goal == nil else { return }
+    if stage <= 1 {
+      poolNote(k)
+      return
+    }
+    if stage == 2 {
+      inspectWork(k)
+      return
+    }
     if returning && state?.deed != nil {
       guard !timeline.contains(where: { $0.2 < -0.8 }) else { return }
       timeline = [(elapsed, Character(k), -0.45)]
@@ -384,6 +450,15 @@ struct EchoState: Decodable {
       return
     }
     switch page {
+    case 1:
+      if invitation == .interrupted {
+        if abs(surface.yaw) > 0.6 { surface.yaw = 0 }
+        invite()
+      } else if invitation == .accepted {
+        send("act")
+      } else if invitation == .listening {
+        poolNote("3")
+      }
     case 4: send(selected)
     case 5, 7: instruction = "Choose each symbol. Take as long as you like."
     case 9: NSApp.terminate(nil)
@@ -392,9 +467,22 @@ struct EchoState: Decodable {
     }
   }
   func press(_ k: String) {
+    if k == "h" {
+      hiddenHUD.toggle()
+      return
+    }
+    if k == "x" {
+      interrupt()
+      return
+    }
+    if k == "u" && !offline {
+      commission("undo")
+      return
+    }
     if k == "p" {
       pause.toggle()
       sound.pause(pause)
+      if portrait { if pause { guide?.pause() } else { guide?.play() } }
       surface.frozen = pause
       return
     }
@@ -402,6 +490,7 @@ struct EchoState: Decodable {
     if k == "m" {
       mute.toggle()
       sound.muted = mute
+      guide?.volume = mute ? 0 : Float(volume)
       return
     }
     if k == "j" || k == "\u{1b}" {

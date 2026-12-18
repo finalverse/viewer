@@ -28,7 +28,8 @@ import ScreenCaptureKit
         let v = EchoSurface(
           frame: NSRect(x: 0, y: 0, width: 1440, height: 810),
           device: MTLCreateSystemDefaultDevice())
-        try v.prepare(CGSize(width: 1440, height: 810))
+        let height = Int(ProcessInfo.processInfo.environment["HEIGHT"] ?? "") ?? 810
+        try v.prepare(CGSize(width: height * 16 / 9, height: height))
         let env = ProcessInfo.processInfo.environment
         v.phase = Int(env["PHASE"] ?? "6") ?? 6
         v.bloom = v.phase >= 6 ? 1 : v.phase == 5 ? 0.24 : 0
@@ -37,7 +38,44 @@ import ScreenCaptureKit
         v.target = 0
         v.range = 5.5
         v.yaw = Float(ProcessInfo.processInfo.environment["ECHO_YAW"] ?? "0") ?? 0
-        try v.inspect(URL(fileURLWithPath: CommandLine.arguments[2]))
+        v.position = Float(env["AT"] ?? "") ?? v.position
+        v.studio = env["STUDIO"] != nil
+        v.closeUp = Float(env["CLOSE"] ?? "") ?? 0
+        v.cue = Float(env["CUE"] ?? "") ?? -1
+        v.takeTime = Float(env["TAKE"] ?? "") ?? -1
+        v.projects = Float(v.phase)
+        v.rehearsalTime = Double(env["TIME"] ?? "")
+        let frames = Int(env["FRAMES"] ?? "") ?? 1
+        for i in 0..<frames {
+          autoreleasepool {
+            if frames > 1 {
+              if let track = env["ROUTE"] {
+                let t = Float(i) / 24
+                v.rehearsalTime = Double(t)
+                if track == "walk" {
+                  let u = min(1, t / 9)
+                  let q: Float =
+                    u < 0.1 ? 5 * u * u : u > 0.9 ? 0.9 - 5 * (1 - u) * (1 - u) : u - 0.05
+                  v.position = -12 + q * 12 / 0.9
+                  v.roadSpeed = 1.48 * min(1, min(u, 1 - u) * 10)
+                } else if track == "fly" {
+                  v.position = 12
+                  v.bloom = min(1, max(0, t / 2 - 1))
+                } else if track == "pass" {
+                  v.position = 6 - 6 * cos(2 * Float.pi * t / 15)
+                }
+              } else if env["TAKE"] != nil {
+                v.takeTime = Float(i) / 24
+              } else if env["STUDIO"] != nil {
+                v.yaw = Float(i) * 2 * Float.pi / Float(frames)
+              } else {
+                v.cue = Float(i) / 24
+              }
+            }
+          }
+          let path = CommandLine.arguments[2] + (frames == 1 ? "" : String(format: "/%04d.png", i))
+          try v.inspect(URL(fileURLWithPath: path))
+        }
         return
       }
       let app = NSApplication.shared

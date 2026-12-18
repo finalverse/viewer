@@ -35,7 +35,7 @@ struct EchoView: View {
       chip("Chronicle   J", lit: game.journal) { game.press("j") }
       chip(game.mute ? "Sound off   M" : "Sound on   M") { game.press("m") }
       chip(game.pause ? "Resume   P" : "Pause   P") { game.press("p") }
-      if game.surface.layers != nil {
+      if game.surface.layers != nil && !game.offline {
         if game.hold {
           chip("Resume art") { game.commission("resume") }
         } else if game.working {
@@ -72,6 +72,17 @@ struct EchoView: View {
             : "The first page is still blank."
         ).font(.title3)
       }
+      if let c = game.state?.civic {
+        Divider()
+        Text("Life along the river").font(.system(size: 23, design: .serif)).foregroundStyle(pearl)
+        Text("\(c.worker)’s next task is to \(c.work).")
+        Text(
+          "\(c.completed) completed  ·  \(c.available) hours available  ·  \(c.reserved) reserved"
+        )
+        .font(.caption).foregroundStyle(water)
+        Text("Private simulation   /   \(c.turns.count) residents on the rota")
+          .font(.caption).opacity(0.8)
+      }
       Divider()
       HStack {
         chip("New telling") { game.confirm = true }
@@ -84,7 +95,7 @@ struct EchoView: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Explore Terra Nova").font(.title2)
       Text(
-        "A / D    Walk along the bank     W / S    Approach or step back\nQ / E    Turn, or drag the view     Space    Interact or follow\n1 / 2 / 3    Sound a note     R    Listen again     F    Defer\nController     A interact     B / X / Y notes     LB replay     RB journal"
+        "A / D    Walk along the bank     W / S    Approach or step back\nQ / E    Turn, or drag the view     Space    Interact or follow\n1 / 2 / 3    Sound a note     R    Listen again     F    Defer\nH    Hide controls     X    Step away     U    Undo last artwork\nController     A interact     B / X / Y notes     LB replay     RB journal"
       )
       .lineSpacing(5)
       HStack {
@@ -118,6 +129,16 @@ struct EchoView: View {
       if !game.near {
         chip(game.goal == nil ? "Follow the wisp    ↵" : "Walking…", lit: true) { game.act() }
       } else {
+        if game.stage == 0 || (game.stage == 1 && game.invitation == .listening) {
+          ForEach(0..<3, id: \.self) { i in
+            chip("\(i+1)   " + game.state!.story.notes[i]) { game.answer(String(i + 1)) }
+          }
+        }
+        if game.stage == 2 {
+          chip("Wake") { game.inspectWork("1") }
+          chip("Marks") { game.inspectWork("2") }
+          chip("Offcut") { game.inspectWork("3") }
+        }
         if game.stage == 4 {
           chip("1   River", lit: game.selected == "River") { game.answer("1") }
           chip("2   Stars", lit: game.selected == "Stars") { game.answer("2") }
@@ -131,7 +152,13 @@ struct EchoView: View {
             ) { game.answer(String(i + 1)) }
           }
         } else {
-          chip(b.action + "    ↵", lit: true) { game.act() }
+          if game.stage == 1 && game.invitation == .asking {
+            chip("Step away   X") { game.interrupt() }
+          } else if game.stage == 1 && game.invitation == .interrupted {
+            chip("Ask again    ↵", lit: true) { game.act() }
+          } else if game.stage != 1 || game.invitation != .listening {
+            chip(b.action + "    ↵", lit: true) { game.act() }
+          }
         }
       }
       chip("Replay   R") { game.replay() }
@@ -165,6 +192,7 @@ struct EchoView: View {
         ? "The mint light turns east, towards Whisperwood."
         : "Follow the river to the willow workshop."
     }
+    if game.stage == 1 || game.stage == 0 && !game.variant { return game.waitingText }
     if !game.line.isEmpty { return game.line }
     return game.beat?.line ?? "An Echo in the Silence"
   }
@@ -177,9 +205,21 @@ struct EchoView: View {
           .init(color: .clear, location: 0.66), .init(color: dusk.opacity(0.95), location: 1),
         ], startPoint: .top, endPoint: .bottom
       ).allowsHitTesting(false)
-      if game.atelier {
+      if game.portrait && !game.hiddenHUD {
+        VStack {
+          Spacer()
+          HStack {
+            Text("Elara Vayne").font(.system(size: 26, design: .serif)).foregroundStyle(pearl)
+            Spacer()
+            chip("Play take   R", lit: true) { game.playTake() }
+            chip("Portrait") { game.surface.closeUp = 1 }
+            chip("Full figure") { game.surface.closeUp = 0 }
+            chip(game.mute ? "Unmute" : "Mute") { game.press("m") }
+          }.padding(24)
+        }
+      } else if game.atelier {
         atelierBar
-      } else {
+      } else if !game.hiddenHUD {
         VStack {
           toolbar
           Spacer()
@@ -223,6 +263,7 @@ struct EchoView: View {
         if let monitor { NSEvent.removeMonitor(monitor) }
         if game.working { game.commission("cancel") }
         game.sound.pause(true)
+        game.stopDirection()
         if game.reader?.isRunning == true { game.reader?.terminate() }
         NSApp.terminate(nil)
       }

@@ -31,7 +31,7 @@ extension EchoChapter {
     let p = Process()
     p.executableURL = home.appendingPathComponent("_runtime/research/bin/python")
     p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      ".codex/worktrees/titan12b/finalverse")
+      ".codex/worktrees/titan12c/finalverse")
     p.arguments = ["-m", "tools.resonance.studio", op, surface.position > 9 ? "grove" : "workshop"]
     p.environment = [
       "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
@@ -54,7 +54,7 @@ extension EchoChapter {
           self.progress =
             (op == "live" ? last : nil)
             ?? (op == "export"
-              ? "Saved Atelier.recipe.json in the 12B folder" : "Ready · \(op.capitalized)")
+              ? "Saved Atelier.recipe.json in the 12C folder" : "Ready · \(op.capitalized)")
           if op == "freeze" || op == "resume" { self.hold = op == "freeze" }
         } else {
           self.progress = "No change available. The last complete view is still here."
@@ -80,7 +80,7 @@ extension EchoChapter {
   @available(macOS 15.0, *)
   func proveLayers() async {
     guard let path = ProcessInfo.processInfo.environment["ECHO_OUTPUT"],
-      path.hasPrefix(home.path + "/_evidence/TITAN-12B/")
+      path.hasPrefix(home.path + "/_evidence/TITAN-12C/")
     else { exit(70) }
     func wait(_ ms: Int) async { try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
     await wait(1400)

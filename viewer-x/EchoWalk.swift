@@ -17,7 +17,7 @@ private final class EchoRecorder: NSObject, SCRecordingOutputDelegate {
 extension EchoChapter {
   func walk() async {
     guard automation, let dir = ProcessInfo.processInfo.environment["ECHO_OUTPUT"],
-      dir.hasPrefix(home.path + "/_evidence/TITAN-12B/")
+      dir.hasPrefix(home.path + "/_evidence/TITAN-12C/")
     else { exit(20) }
     func wait(_ ms: Int) async { try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
     func ready(_ expected: Int) async {
@@ -67,6 +67,7 @@ extension EchoChapter {
       await wait(1600)
       if second {
         guard state?.deed?.motif == (stars ? "Stars" : "River") else { exit(24) }
+        if !stars { commission("undo") }
         await wait(2400)
         try await shot("calf")
         press("r")
@@ -100,7 +101,34 @@ extension EchoChapter {
           }
           if !near { exit(25) }
           await wait(1450)
-          if i == 2 { try await shot("stone") }
+          if i == 0 { press(stars ? "3" : "1") }
+          if i == 1 {
+            if stars {
+              turn(0.77)
+              await wait(850)
+              guard invitation == .interrupted else { exit(51) }
+              turn(-0.77)
+              press("r")
+            }
+            await wait(4100)
+            try await shot("following")
+            await wait(5580)
+            try await shot("flute")
+            await wait(6100)
+            guard invitation == .listening, stage == 1 else { exit(52) }
+            await wait(1750)
+            try await shot("waiting")
+            press(stars ? "1" : "3")
+            await wait(4070)
+            try await shot("leaf")
+          }
+          if i == 2 {
+            for k in ["1", "2", "3"] {
+              press(k)
+              await wait(1200)
+            }
+            try await shot("stone")
+          }
           if i == 3 {
             press("f")
             await wait(340)
@@ -138,7 +166,7 @@ extension EchoChapter {
           }
           if i == 6 && !stars {
             try await shot("open")
-            commission("clear")
+            commission("compare")
             await wait(870)
           }
           if i == 5 || i == 7 {
@@ -153,7 +181,20 @@ extension EchoChapter {
               await wait(650)
             }
           } else {
-            if i == 8 { try await shot("ignis") }
+            if i == 8 {
+              try await shot("ignis")
+              if !stars {
+                let before = revision
+                commission("study")
+                for _ in 0..<450 {
+                  if !working && revision > before { break }
+                  await wait(100)
+                }
+                guard !working, revision > before else { exit(43) }
+                await wait(1400)
+                try await shot("amber")
+              }
+            }
             press(" ")
           }
         }
