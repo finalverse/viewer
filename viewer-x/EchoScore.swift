@@ -18,6 +18,7 @@ final class EchoScore {
   var volume: Float = 0.52 { didSet { mix() } }
   var shade = false
   var suspended = false
+  var healthy: Bool { muted || suspended || engine.isRunning }
   func mix() { engine.mainMixerNode.outputVolume = muted ? 0 : volume }
   func configure() {
     let fmt = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
@@ -104,7 +105,17 @@ final class EchoScore {
     var settings = fmt.settings
     settings[AVLinearPCMIsNonInterleaved] = false
     let file = try AVAudioFile(forWriting: URL(fileURLWithPath: path), settings: settings)
-    bus.installTap(onBus: 0, bufferSize: 2048, format: fmt) { buf, _ in try? file.write(from: buf) }
+    let stamps = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("clock")
+    FileManager.default.createFile(atPath: stamps.path, contents: nil)
+    let samples = try FileHandle(forWritingTo: stamps)
+    bus.installTap(onBus: 0, bufferSize: 2048, format: fmt) { buf, time in
+      let row = [
+        AVAudioTime.seconds(forHostTime: time.hostTime), Double(file.framePosition), fmt.sampleRate,
+        Double(buf.frameLength),
+      ]
+      try? row.withUnsafeBytes { try samples.write(contentsOf: Data($0)) }
+      try? file.write(from: buf)
+    }
   }
   func finishCapture() { engine.mainMixerNode.removeTap(onBus: 0) }
   deinit {

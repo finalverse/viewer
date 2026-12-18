@@ -36,7 +36,9 @@ struct EchoView: View {
       chip(game.mute ? "Sound off   M" : "Sound on   M") { game.press("m") }
       chip(game.pause ? "Resume   P" : "Pause   P") { game.press("p") }
       if game.surface.layers != nil {
-        if game.working {
+        if game.hold {
+          chip("Resume art") { game.commission("resume") }
+        } else if game.working {
           chip("Stop building") { game.commission("cancel") }
         } else {
           chip("Weave   ·   R" + String(game.revision)) { game.commission("live") }
@@ -121,7 +123,7 @@ struct EchoView: View {
           chip("2   Stars", lit: game.selected == "Stars") { game.answer("2") }
         }
         if game.stage == 3 { chip("Later    F") { game.press("f") } }
-        if game.stage == 5 || game.stage == 7 {
+        if game.stage == 5 || game.stage == 7 || game.page == 10 {
           ForEach(0..<3, id: \.self) { i in
             chip(
               "\(i+1)    " + game.state!.story.notes[i],
@@ -219,6 +221,7 @@ struct EchoView: View {
         }
       }.onDisappear {
         if let monitor { NSEvent.removeMonitor(monitor) }
+        if game.working { game.commission("cancel") }
         game.sound.pause(true)
         if game.reader?.isRunning == true { game.reader?.terminate() }
         NSApp.terminate(nil)

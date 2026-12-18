@@ -17,7 +17,7 @@ private final class EchoRecorder: NSObject, SCRecordingOutputDelegate {
 extension EchoChapter {
   func walk() async {
     guard automation, let dir = ProcessInfo.processInfo.environment["ECHO_OUTPUT"],
-      dir.hasPrefix(home.path + "/_evidence/TITAN-12A/")
+      dir.hasPrefix(home.path + "/_evidence/TITAN-12B/")
     else { exit(20) }
     func wait(_ ms: Int) async { try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
     func ready(_ expected: Int) async {
@@ -70,7 +70,13 @@ extension EchoChapter {
         await wait(2400)
         try await shot("calf")
         press("r")
-        await wait(2600)
+        await wait(2010)
+        for k in stars ? "321" : "123" {
+          press(String(k))
+          await wait(600)
+        }
+        await wait(100)
+        try await shot("reply")
         turn(0.44)
         await wait(730)
         try await shot("side")
@@ -104,6 +110,21 @@ extension EchoChapter {
             await wait(190)
             await ready(3)
           }
+          if i == 4 && !stars && !variant {
+            for op in ["pin", "study", "compare", "compare"] {
+              let rev = revision
+              commission(op)
+              for tick in 0..<360 {
+                if !working && revision > rev { break }
+                if tick % 4 == 0 { turn(tick % 36 < 18 ? 0.022 : -0.022) }
+                await wait(95)
+              }
+              guard !working && revision > rev else { exit(35) }
+              await wait(530)
+              try await shot("grove-" + op + "-" + String(revision))
+            }
+            surface.yaw = 0
+          }
           if i == 4 {
             press("2")
             await wait(1670)
@@ -114,6 +135,11 @@ extension EchoChapter {
               await wait(1660)
             }
             try await shot("lumi")
+          }
+          if i == 6 && !stars {
+            try await shot("open")
+            commission("clear")
+            await wait(870)
           }
           if i == 5 || i == 7 {
             if i == 5 {

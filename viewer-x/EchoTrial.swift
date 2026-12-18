@@ -29,9 +29,11 @@ import ScreenCaptureKit
           frame: NSRect(x: 0, y: 0, width: 1440, height: 810),
           device: MTLCreateSystemDefaultDevice())
         try v.prepare(CGSize(width: 1440, height: 810))
-        v.phase = 10
+        let env = ProcessInfo.processInfo.environment
+        v.phase = Int(env["PHASE"] ?? "6") ?? 6
+        v.bloom = v.phase >= 6 ? 1 : v.phase == 5 ? 0.24 : 0
         v.melody = 2
-        v.position = 0
+        v.position = env["PLACE"] == "workshop" ? 0 : 12
         v.target = 0
         v.range = 5.5
         v.yaw = Float(ProcessInfo.processInfo.environment["ECHO_YAW"] ?? "0") ?? 0
@@ -52,6 +54,7 @@ import ScreenCaptureKit
       app.activate(ignoringOtherApps: true)
       let h = Int(args[1])!
       try v.prepare(CGSize(width: h * 16 / 9, height: h))
+      let duration = ProcessInfo.processInfo.environment["SOAK"] == "yes" ? Float(1210) : 128
       let start = CACurrentMediaTime()
       let lock = NSLock()
       let screen = w.screen!
@@ -72,7 +75,7 @@ import ScreenCaptureKit
           v.yaw = 0.18 * cos(t * 0.53)
           v.phase = [0, 4, 6, 7, 8, 10][Int(t / 4) % 6]
           v.melody = Int(t / 8) % 2 + 1
-          if t > 128 {
+          if t > duration {
             fflush(stdout)
             exit(0)
           }

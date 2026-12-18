@@ -33,7 +33,7 @@ struct EchoState: Decodable {
     frame: NSRect(x: 0, y: 0, width: 1184, height: 666), device: MTLCreateSystemDefaultDevice())
   let sound = EchoScore()
   let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("FinalProjects")
-  var root: URL { home.appendingPathComponent("_workspace/titan12a") }
+  var root: URL { home.appendingPathComponent("_workspace/titan12b") }
   @Published var state: EchoState?
   @Published var busy = false
   @Published var journal = false
@@ -73,6 +73,8 @@ struct EchoState: Decodable {
   @Published var layerNames = [String]()
   @Published var progress = "Drag to orbit. Build a layer or step back one revision."
   @Published var working = false
+  @Published var hold = false
+  @Published var selection = "Original"
   var layerTask = UUID()
   var started = false
   var automation: Bool {
@@ -99,13 +101,25 @@ struct EchoState: Decodable {
       surface.key = { [weak self] key in self?.press(key) }
       surface.drag = { [weak self] delta in self?.turn(-delta * 0.006) }
       surface.clock = { [weak self] dt in self?.advance(dt) }
+      hold = FileManager.default.fileExists(
+        atPath: root.appendingPathComponent("layers/frozen").path)
       if atelier {
         openAtelier()
         return
       }
-      if #available(macOS 15.0, *), automation { Task { await self.walk() } }
+      if #available(macOS 15.0, *), automation {
+        surface.trace = { row in
+          if row.hasPrefix("P,") || row.hasPrefix("S,") { NSLog("Frame %@", row) }
+        }
+        if CommandLine.arguments.contains("--echo-still") {
+          still = true
+          surface.still = true
+        }
+        Task { await self.walk() }
+      }
       if let layers = surface.layers {
         layers.changed = { [weak self] n, _, names in
+          NSLog("Flip %d %.4f", n, CACurrentMediaTime())
           self?.revision = n
           self?.layerNames = names
         }
@@ -140,7 +154,7 @@ struct EchoState: Decodable {
     }
     proc.executableURL = home.appendingPathComponent("_runtime/research/bin/python")
     proc.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".codex/worktrees/titan12a/finalverse")
+      .appendingPathComponent(".codex/worktrees/titan12b/finalverse")
     proc.environment = [
       "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
       "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "PYTHONDONTWRITEBYTECODE": "1",
@@ -200,7 +214,7 @@ struct EchoState: Decodable {
         }
         self.sound.shade = s.stage == 7
         self.updatePlace()
-        self.replay()
+        if self.page == 4 { self.queue("12-") } else { self.replay() }
         if self.returning {
           self.line =
             s.motif == "River"
@@ -228,6 +242,7 @@ struct EchoState: Decodable {
     confirm = false
     send(open: true)
   }
+  var calfTime = -12.0
   func queue(_ track: String) {
     timeline.removeAll()
     caption = ""
@@ -242,11 +257,8 @@ struct EchoState: Decodable {
     case "shade": queue("h-" + phrase)
     case "bloom": queue("b" + phrase)
     case "duet":
-      queue(phrase)
-      for (i, ch) in phrase.enumerated() {
-        timeline.append((elapsed + Double(i + 1) * 0.56, ch, 0.75))
-      }
-      timeline.sort { $0.0 < $1.0 }
+      input = ""
+      timeline = phrase.enumerated().map { (elapsed + Double($0.offset) * 0.56, $0.element, 0.75) }
     default: queue("ttth")
     }
   }
@@ -300,16 +312,27 @@ struct EchoState: Decodable {
     while let (time, ch, pan) = timeline.first, time <= elapsed {
       timeline.removeFirst()
       if ch != "-" {
+        if pan < -0.8 { calfTime = elapsed }
         sound.play(ch, pan: pan)
+        if automation {
+          NSLog(
+            "Cue %@ %.6f %.6f %.6f %d", String(ch), time, elapsed, CACurrentMediaTime(), revision)
+        }
         lastPulse = elapsed
       }
       let names: [Character: String] = [
         "1": "●   Pool", "2": "◆   Leaf", "3": "✦   Star", "-": "·  ·  ·    A missing beat",
         "t": "Chisel", "b": "Blossom", "h": "Whale song",
       ]
-      caption = (pan > 0 ? "Anya   " : "") + (names[ch] ?? "")
+      caption =
+        (pan > 0 ? "Anya   " : pan < -0.8 ? "Calf   " : pan < 0 ? "Lumi   " : "")
+        + (names[ch] ?? "")
     }
     if timeline.isEmpty && elapsed - lastPulse > 2.2 && !caption.isEmpty { caption = "" }
+    surface.calf = still ? 0 : max(0, 1 - Float(elapsed - calfTime) * 2.2)
+    surface.protectFocus =
+      busy || journal || !timeline.isEmpty || elapsed - lastPulse < 0.34 || !input.isEmpty
+    surface.health = atelier || sound.healthy
     surface.pulse = still ? 0 : max(0, 1 - Float(elapsed - lastPulse) * 3)
   }
   func turn(_ d: Float) { surface.yaw = max(-0.81, min(0.81, surface.yaw + d)) }
@@ -326,7 +349,16 @@ struct EchoState: Decodable {
   }
   func answer(_ k: String) {
     guard !busy, near, goal == nil else { return }
-    if stage == 4 {
+    if returning && state?.deed != nil {
+      guard !timeline.contains(where: { $0.2 < -0.8 }) else { return }
+      timeline = [(elapsed, Character(k), -0.45)]
+      input += k
+      if !phrase.hasPrefix(input) { input = "" }
+      if input == phrase {
+        input = ""
+        timeline.append((elapsed + 0.56, "h", -0.9))
+      }
+    } else if stage == 4 {
       if k == "1" || k == "2" {
         selected = k == "1" ? "River" : "Stars"
         replay()
