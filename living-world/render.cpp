@@ -174,8 +174,16 @@ std::vector<storm::RenderObjectId> sky(storm::Renderer& r)
     }
     return ids;
 }
+#ifdef FINALVERSE_FIRST_LIGHT
+#include <cstring>
+extern "C" int fv_first_light_run(int argc, char** argv);
+#endif
 int main(int argc, char** argv)
 {
+#ifdef FINALVERSE_FIRST_LIGHT
+    if (argc > 1 && !std::strcmp(argv[1], "--first-light"))
+        return fv_first_light_run(argc, argv);
+#endif
     try
     {
         umask(0077);

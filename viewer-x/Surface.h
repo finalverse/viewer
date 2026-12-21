@@ -1,3 +1,9 @@
+#ifdef FINALVERSE_FIRST_LIGHT
+#ifdef __cplusplus
+extern "C"
+#endif
+int fv_first_light_run(int argc, char * _Nullable * _Nonnull argv);
+#endif
 #import <MetalKit/MetalKit.h>
 NS_ASSUME_NONNULL_BEGIN
 @interface FVSurface : MTKView

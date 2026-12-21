@@ -274,8 +274,16 @@ void infos(const std::string& message)
     LL_INFOS("InitOSX", "Bugsplat") << message << LL_ENDL;
 }
 
+#ifdef FINALVERSE_FIRST_LIGHT
+#include <cstring>
+extern "C" int fv_first_light_run(int argc, char** argv);
+#endif
 int main( int argc, char **argv )
 {
+#ifdef FINALVERSE_FIRST_LIGHT
+    if (argc > 1 && !std::strcmp(argv[1], "--first-light"))
+        return fv_first_light_run(argc, argv);
+#endif
     // Call Tracy first thing to have it allocate memory
     // https://github.com/wolfpld/tracy/issues/196
     LL_PROFILER_FRAME_END;

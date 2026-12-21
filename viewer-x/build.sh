@@ -37,6 +37,10 @@ fi
 cp "$STORM_RADIANCE_SOURCE/../gaia/Atlas.metal" "$app/Contents/Resources/"
 cp "$STORM_RADIANCE_SOURCE/../aether/Street.metal" "$app/Contents/Resources/"
 cp "$STORM_RADIANCE_SOURCE/../aletheia/Capture.metal" "$app/Contents/Resources/"
+if [[ -n "${FINALVERSE_FIRST_LIGHT_LIBRARY:-}" ]]; then
+    testOptions+=(-D FIRST_LIGHT -Xcc -DFINALVERSE_FIRST_LIGHT)
+    objects+=("$FINALVERSE_FIRST_LIGHT_LIBRARY" -Xlinker -rpath -Xlinker "$(dirname "$FINALVERSE_FIRST_LIGHT_LIBRARY")")
+fi
 xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" -import-objc-header Surface.h Library.swift Viewer.swift Worldseed.swift WorldseedNavigation.swift Nebula.swift Infinity.swift Ask.swift Sanctuary.swift Gaia.swift Dreams.swift Decision.swift CaptureLab.swift PraxisSession.swift PraxisRoute.swift PraxisWalk.swift Survey.swift Praxis.swift -framework ScreenCaptureKit -framework CoreMedia "$STORM_RADIANCE_SOURCE/../aletheia/Capture.swift" "$STORM_RADIANCE_SOURCE/../aether/Street.swift" "$STORM_RADIANCE_SOURCE/../gaia/Atlas.swift" ${testOptions[@]+"${testOptions[@]}"} "${objects[@]}" -framework ImageIO -framework QuartzCore -lc++ -framework Metal -framework MetalKit -o "$app/Contents/MacOS/Finalverse Viewer X"
 cp -R art "$app/Contents/Resources/"
 cp "$5" "$app/Contents/Resources/realitypack.py"

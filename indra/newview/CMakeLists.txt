@@ -1838,6 +1838,11 @@ add_executable(${VIEWER_BINARY_NAME}
     ${viewer_SOURCE_FILES}
     )
 
+set(FINALVERSE_FIRST_LIGHT_LIBRARY "" CACHE FILEPATH "Private First Light chapter dylib")
+if(APPLE AND FINALVERSE_FIRST_LIGHT_LIBRARY)
+  target_compile_definitions(${VIEWER_BINARY_NAME} PRIVATE FINALVERSE_FIRST_LIGHT)
+  target_link_libraries(${VIEWER_BINARY_NAME} "${FINALVERSE_FIRST_LIGHT_LIBRARY}")
+endif()
 target_include_directories(${VIEWER_BINARY_NAME} PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 option(FINALVERSE_NATIVE_UNIVERSE "Build the read-only canonical Native SDK universe observer" OFF)
 # Ω-XVII.3: Living World console fed by MutSea live replication (libmutsea_replica)

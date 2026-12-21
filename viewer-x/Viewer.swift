@@ -350,7 +350,14 @@ struct Storage:View{
     }
 }
 @main struct ViewerApp:App{
-    init() { umask(0o077) }
+    init() {
+        umask(0o077)
+        #if FIRST_LIGHT
+        if CommandLine.arguments.dropFirst().first == "--first-light" {
+            exit(fv_first_light_run(CommandLine.argc, CommandLine.unsafeArgv))
+        }
+        #endif
+    }
     @StateObject var model=Library()
     @StateObject var sanctuary=Sanctuary()
     @State private var atlas=AtlasCamera()
