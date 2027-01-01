@@ -64,7 +64,7 @@ final class IndustrySession {
     var sequence = 0
     for e in entities {
       guard let label = e["label"] as? String else { continue }
-      let pos = (e["position"] as? [Double]) ?? ((e["transform"] as? [String: Any])?["position"] as? [Double]) ?? []
+      let pos = (e["at"] as? [Double]) ?? (e["position"] as? [Double]) ?? ((e["transform"] as? [String: Any])?["position"] as? [Double]) ?? []
       let pieces = label.split(separator: "/").map(String.init)
       if pieces.count == 3, pieces[0] == "part", let n = Int(pieces[1]) {
         guard n >= 1, Self.kinds.contains(pieces[2]) else {
@@ -77,14 +77,14 @@ final class IndustrySession {
           if let s = v["mechanism.state"] as? Int, s >= 0, s < Self.states.count { state = Self.states[s] }
           if let q = v["mechanism.sequence"] as? Int { sequence = q }
         }
-      } else if pieces.count == 2, pieces[0] == "body" {
+      } else if pieces.count >= 2, pieces[0] == "body" {
         body = label
       }
     }
     if let m = root["machine"] as? [String: Any] {
       if let s = m["state"] as? String, Self.states.contains(s) { state = s }
       if let q = m["sequence"] as? Int { sequence = q }
-      if machine.isEmpty, let d = m["digest"] as? String { machine = String(d.prefix(16)) }
+      if machine.isEmpty, let d = (m["drawing"] as? String) ?? (m["digest"] as? String) { machine = String(d.prefix(16)) }
     }
     parts.sort { $0.part < $1.part }
     let look = IndustryLook(
