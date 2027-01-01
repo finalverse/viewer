@@ -1,0 +1,61 @@
+{
+  "schema": "finalverse.industry-viewer-lock/1",
+  "repository": "https://github.com/finalverse/finalverse.git",
+  "accepted_main": "450a66e430908887404255b833a8e4b18ae9a548",
+  "files": [
+    {
+      "path": "civilization/include/finalverse/mechanism.h",
+      "sha256": "f46e8bed8367937d5fb01316946dd5986f34656c5c656018569f1677ae089cf0"
+    },
+    {
+      "path": "civilization/src/mechanism.cpp",
+      "sha256": "977422dae84564d7413fafa5fd5515ca62d0a1cee230be56daf7812759c59350"
+    },
+    {
+      "path": "crates/industry/src/main.rs",
+      "sha256": "ed73752b601d8902713d76d3ce6c6c13ec1bdecd344c0d2fe0804be4b24dd208"
+    }
+  ],
+  "machine_states": [
+    "drawn",
+    "trialled",
+    "built",
+    "running",
+    "stopped",
+    "broken",
+    "repaired",
+    "dismantled"
+  ],
+  "part_kinds": [
+    "frame",
+    "post",
+    "beam",
+    "base",
+    "wheel",
+    "axle",
+    "drum",
+    "lever",
+    "gear",
+    "pulley",
+    "rope",
+    "strap",
+    "chain",
+    "flywheel",
+    "weight",
+    "spring",
+    "brake",
+    "pawl",
+    "stop",
+    "governor",
+    "crank",
+    "handle",
+    "treadle",
+    "rope_end",
+    "hook",
+    "basket",
+    "sled"
+  ],
+  "allowed_acts": [
+    "look"
+  ]
+}

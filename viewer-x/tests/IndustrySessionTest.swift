@@ -22,8 +22,13 @@ import Foundation
 
     // the numbers and the kinds are the kernel's (Core civilization/include/finalverse/mechanism.h)
     precondition(IndustrySession.states == ["drawn", "trialled", "built", "running", "stopped", "broken", "repaired", "dismantled"])
-    precondition(IndustrySession.kinds.count == 27)
-    for kind in ["frame", "strap", "chain", "weight", "governor", "basket"] { precondition(IndustrySession.kinds.contains(kind)) }
+    // as the lock names them, which is written from Core's source at one published commit
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../industry-core.lock.json")
+    let lock = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+    precondition((lock["accepted_main"] as! String).range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil)
+    precondition(lock["machine_states"] as! [String] == IndustrySession.states)
+    precondition(Set(lock["part_kinds"] as! [String]) == IndustrySession.kinds && IndustrySession.kinds.count == 27)
+    precondition(lock["allowed_acts"] as! [String] == ["look"])
 
     // the host says the state twice, by name and by number; a look where they differ is refused
     let named = look1.replacingOccurrences(of: "\"ticks_done\":37", with: "\"ticks_done\":37,\"machine\":{\"state\":\"running\"}")
