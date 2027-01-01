@@ -69,6 +69,21 @@ final class IndustrySession {
     for e in entities {
       guard let label = e["label"] as? String else { continue }
       let pos = (e["at"] as? [Double]) ?? (e["position"] as? [Double]) ?? ((e["transform"] as? [String: Any])?["position"] as? [Double]) ?? []
+      // Core's region host keeps the machine's life on the base part as typed values
+      // (`state`: {"type": "integer", "value": 4}); MutSea's mechanism command keeps it on a
+      // machine entity as `mechanism.state`. Both use the kernel's numbers.
+      if let c = e["creative"] as? [String: Any], let v = c["variables"] as? [String: Any] {
+        func number(_ names: String...) -> Int? {
+          for n in names { if let i = (v[n] as? Int) ?? ((v[n] as? [String: Any])?["value"] as? Int) { return i } }
+          return nil
+        }
+        if let s = number("mechanism.state", "state") {
+          guard Self.states.indices.contains(s) else { throw IndustryRefusal.notALook("machine state \(s)") }
+          state = Self.states[s]
+          numbered = state
+        }
+        if let q = number("mechanism.sequence") { sequence = q }
+      }
       let pieces = label.split(separator: "/").map(String.init)
       if pieces.count == 3, pieces[0] == "part", let n = Int(pieces[1]) {
         guard n >= 1, Self.kinds.contains(pieces[2]) else {
@@ -77,13 +92,6 @@ final class IndustrySession {
         parts.append(IndustryPart(part: n, kind: pieces[2], position: pos))
       } else if pieces.count == 2, pieces[0] == "machine" {
         machine = pieces[1]
-        if let c = e["creative"] as? [String: Any], let v = c["variables"] as? [String: Any] {
-          if let s = v["mechanism.state"] as? Int, s >= 0, s < Self.states.count {
-            state = Self.states[s]
-            numbered = state
-          }
-          if let q = v["mechanism.sequence"] as? Int { sequence = q }
-        }
       } else if pieces.count >= 2, pieces[0] == "body" {
         body = label
       }

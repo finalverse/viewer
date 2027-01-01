@@ -36,6 +36,19 @@ import Foundation
       precondition(number == "stopped" && name == "running")
     }
 
+    // the same number as Core's region host writes it: typed, on the base part
+    let typed = """
+      {"revision":7,"entities":[{"label":"part/1/base","at":[32,32,0.05],"creative":{"variables":{"state":{"type":"integer","value":4}}}}],"machine":{"state":"STATE"}}
+      """
+    let asHostWrites = try IndustrySession().take(typed.replacingOccurrences(of: "STATE", with: "stopped").data(using: .utf8)!)
+    precondition(asHostWrites.state == "stopped")
+    do {
+      _ = try IndustrySession().take(typed.replacingOccurrences(of: "STATE", with: "running").data(using: .utf8)!)
+      preconditionFailure("a typed state that differs from the name was taken")
+    } catch IndustryRefusal.stateSaidTwice(let number, let name) {
+      precondition(number == "stopped" && name == "running")
+    }
+
     let older = look1.replacingOccurrences(of: "\"revision\":41", with: "\"revision\":40")
     do {
       _ = try s.take(older.data(using: .utf8)!)
