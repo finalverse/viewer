@@ -7,7 +7,7 @@ import Foundation
   static func main() throws {
     let look1 = """
       {"region":{"revision":41,"entities":[
-        {"label":"machine/0123456789abcdef","position":[32,32,0],"creative":{"variables":{"mechanism.state":2,"mechanism.sequence":5}}},
+        {"label":"machine/0123456789abcdef","position":[32,32,0],"creative":{"variables":{"mechanism.state":3,"mechanism.sequence":5}}},
         {"label":"part/6/crank","position":[32.0,32.52,1.1]},
         {"label":"part/1/base","position":[32.0,32.0,0.05]},
         {"label":"body/0","position":[32.0,32.72,0]}]},
@@ -19,6 +19,22 @@ import Foundation
     precondition(a.state == "running" && a.sequence == 5 && a.body == "body/0")
     precondition(a.parts.map(\.part) == [1, 6] && a.parts[1].kind == "crank")
     precondition(s.caption.contains("running") && s.caption.contains("2 parts"))
+
+    // the numbers and the kinds are the kernel's (Core civilization/include/finalverse/mechanism.h)
+    precondition(IndustrySession.states == ["drawn", "trialled", "built", "running", "stopped", "broken", "repaired", "dismantled"])
+    precondition(IndustrySession.kinds.count == 27)
+    for kind in ["frame", "strap", "chain", "weight", "governor", "basket"] { precondition(IndustrySession.kinds.contains(kind)) }
+
+    // the host says the state twice, by name and by number; a look where they differ is refused
+    let named = look1.replacingOccurrences(of: "\"ticks_done\":37", with: "\"ticks_done\":37,\"machine\":{\"state\":\"running\"}")
+    let agreed = try IndustrySession().take(named.data(using: .utf8)!)
+    precondition(agreed.state == "running")
+    do {
+      _ = try IndustrySession().take(named.replacingOccurrences(of: "\"mechanism.state\":3", with: "\"mechanism.state\":4").data(using: .utf8)!)
+      preconditionFailure("a look with two different states was taken")
+    } catch IndustryRefusal.stateSaidTwice(let number, let name) {
+      precondition(number == "stopped" && name == "running")
+    }
 
     let older = look1.replacingOccurrences(of: "\"revision\":41", with: "\"revision\":40")
     do {

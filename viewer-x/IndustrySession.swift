@@ -29,14 +29,17 @@ enum IndustryRefusal: Error, Equatable {
   case notALook(String)
   case revisionWentBackwards(Int, Int)
   case partOutsideTheGrammar(String)
+  case stateSaidTwice(String, String)  // by number in the region, by name from the host
   case notReadOnly
 }
 
 final class IndustrySession {
-  static let states = ["drawn", "built", "running", "stopped", "broken", "repaired", "dismantled"]
+  // The kernel's numbers, 0 to 7 (Core FV_MACHINE_DRAWN to FV_MACHINE_DISMANTLED).
+  static let states = ["drawn", "trialled", "built", "running", "stopped", "broken", "repaired", "dismantled"]
   static let kinds = Set([
-    "base", "post", "beam", "axle", "drum", "lever", "gear", "pulley", "wheel", "rope", "flywheel",
-    "spring", "pawl", "brake", "stop", "crank", "handle", "rope_end", "treadle", "hook", "sled",
+    "frame", "post", "beam", "base", "wheel", "axle", "drum", "lever", "gear", "pulley", "rope",
+    "strap", "chain", "flywheel", "weight", "spring", "brake", "pawl", "stop", "governor", "crank",
+    "handle", "treadle", "rope_end", "hook", "basket", "sled",
   ])
   private(set) var last: IndustryLook?
   private(set) var looks = 0
@@ -61,6 +64,7 @@ final class IndustrySession {
     var machine = ""
     var body: String?
     var state = "drawn"
+    var numbered: String?
     var sequence = 0
     for e in entities {
       guard let label = e["label"] as? String else { continue }
@@ -74,7 +78,10 @@ final class IndustrySession {
       } else if pieces.count == 2, pieces[0] == "machine" {
         machine = pieces[1]
         if let c = e["creative"] as? [String: Any], let v = c["variables"] as? [String: Any] {
-          if let s = v["mechanism.state"] as? Int, s >= 0, s < Self.states.count { state = Self.states[s] }
+          if let s = v["mechanism.state"] as? Int, s >= 0, s < Self.states.count {
+            state = Self.states[s]
+            numbered = state
+          }
           if let q = v["mechanism.sequence"] as? Int { sequence = q }
         }
       } else if pieces.count >= 2, pieces[0] == "body" {
@@ -82,7 +89,10 @@ final class IndustrySession {
       }
     }
     if let m = root["machine"] as? [String: Any] {
-      if let s = m["state"] as? String, Self.states.contains(s) { state = s }
+      if let s = m["state"] as? String, Self.states.contains(s) {
+        if let n = numbered, n != s { throw IndustryRefusal.stateSaidTwice(n, s) }
+        state = s
+      }
       if let q = m["sequence"] as? Int { sequence = q }
       if machine.isEmpty, let d = (m["drawing"] as? String) ?? (m["digest"] as? String) { machine = String(d.prefix(16)) }
     }
